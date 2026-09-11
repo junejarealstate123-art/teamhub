@@ -1485,8 +1485,13 @@ function MasterSheet({ currentUser }) {
 
   const load = useCallback(async () => {
     setLoading(true)
+    // Only Admin sees ALL accounts. Everyone else sees only their assigned (manager_id = their id)
+    const accsQuery = isAdmin
+      ? supabase.from('master_accounts').select('*').order('sort_order').order('created_at')
+      : supabase.from('master_accounts').select('*').eq('manager_id', currentUser?.id).order('sort_order').order('created_at')
+
     const [{ data:accs }, { data:mems }, { data:cats }] = await Promise.all([
-      supabase.from('master_accounts').select('*').order('sort_order').order('created_at'),
+      accsQuery,
       supabase.from('members').select('id, name, avatar, is_admin').eq('is_admin', false),
       supabase.from('account_categories').select('*').order('created_at'),
     ])
@@ -1494,14 +1499,13 @@ function MasterSheet({ currentUser }) {
     setMembers(mems || [])
     setCategories(cats || [])
     setLoading(false)
-  }, [])
+  }, [isAdmin, currentUser?.id])
 
   useEffect(() => { load() }, [load])
 
-  // Role-based filtering: member sees only their managed accounts
+  // Role-based filtering — only Admin sees all, everyone else sees assigned only
   const visibleAccounts = accounts.filter(a => {
     if (isAdmin) return true
-    if (isTeamLead) return true
     return a.manager_id === currentUser?.id
   })
 
@@ -1585,7 +1589,7 @@ function MasterSheet({ currentUser }) {
         <h2 style={{ color:C.text, fontSize:20, fontWeight:700 }}>📋 Master Sheet</h2>
         <span style={{ background:C.primaryLight, color:C.primary, fontSize:11, padding:"3px 10px", borderRadius:12, fontWeight:600 }}>{filtered.length} accounts</span>
         {isMember && <span style={{ background:C.warningLight, color:C.warning, fontSize:11, padding:"3px 10px", borderRadius:12 }}>👤 Aapke assigned accounts</span>}
-        {(isAdmin || isTeamLead) && (
+        {isAdmin && (
           <button onClick={()=>{setAdding(!adding); setAddForm(emptyForm)}} style={{ marginLeft:"auto", background:adding?C.dangerLight:C.primary, border:"none", color:adding?C.danger:"#fff", padding:"8px 18px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
             {adding ? "✕ Cancel" : "+ Add Account"}
           </button>
@@ -1593,7 +1597,7 @@ function MasterSheet({ currentUser }) {
       </div>
 
       {/* Add Form */}
-      {adding && (isAdmin || isTeamLead) && (
+      {adding && isAdmin && (
         <div style={{ background:C.surface, border:`2px solid ${C.primary}`, borderRadius:12, padding:20, marginBottom:20 }}>
           <p style={{ color:C.primary, fontSize:13, fontWeight:600, marginBottom:12 }}>➕ New Account</p>
           <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, marginBottom:10 }}>
@@ -1686,7 +1690,7 @@ function MasterSheet({ currentUser }) {
                 <th style={{ padding:"9px 8px", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}`, fontSize:10 }}>UPLOADER</th>
                 <th style={{ padding:"9px 8px", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}`, fontSize:10 }}>EDITOR</th>
                 <th style={{ padding:"9px 8px", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}`, fontSize:10 }}>TARGETS</th>
-                {(isAdmin||isTeamLead) && <th style={{ padding:"9px 8px", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}`, fontSize:10, textAlign:"center" }}>ACTIONS</th>}
+                {isAdmin && <th style={{ padding:"9px 8px", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}`, fontSize:10, textAlign:"center" }}>ACTIONS</th>}
               </tr>
             </thead>
             <tbody>
@@ -1747,7 +1751,7 @@ function MasterSheet({ currentUser }) {
                   <td style={{ padding:"8px" }}><Badge id={acc.uploader} color="blue" /></td>
                   <td style={{ padding:"8px" }}><Badge id={acc.editor} color="purple" /></td>
                   <td style={{ padding:"8px", fontSize:11, color:C.textMuted }}>{acc.targets||"—"}</td>
-                  {(isAdmin||isTeamLead) && (
+                  {isAdmin && (
                     <td style={{ padding:"8px", textAlign:"center", whiteSpace:"nowrap" }}>
                       <button onClick={()=>{setEditId(acc.id); setEditForm({account_name:acc.account_name, niche:acc.niche||"", tiktok_link:acc.tiktok_link||"", followers:acc.followers||"", avg_views:acc.avg_views||"", monetized:acc.monetized||"No", category:acc.category||"", immediate_action:acc.immediate_action||"", manager_id:acc.manager_id||"", uploader:acc.uploader||"", editor:acc.editor||"", targets:acc.targets||""})}} style={{ background:C.primaryLight, border:"none", color:C.primary, fontSize:10, padding:"4px 8px", borderRadius:4, cursor:"pointer", fontWeight:600, marginRight:3 }}>Edit</button>
                       {isAdmin && <button onClick={()=>deleteAccount(acc.id, acc.account_name)} style={{ background:"transparent", border:`1px solid ${C.danger}`, color:C.danger, fontSize:10, padding:"4px 8px", borderRadius:4, cursor:"pointer", fontWeight:600 }}>✕</button>}
