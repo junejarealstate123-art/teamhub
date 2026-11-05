@@ -140,8 +140,27 @@ export default function App() {
 
   useEffect(() => {
     const stored = localStorage.getItem("teamhub-user")
-    if (stored) setUser(JSON.parse(stored))
-    setLoading(false)
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored)
+        // Verify user still exists in DB with same id
+        supabase.from('members').select('id, password').eq('id', parsed.id).maybeSingle()
+          .then(({ data }) => {
+            if (data) {
+              setUser(parsed)
+            } else {
+              // User not found — clear session
+              localStorage.removeItem("teamhub-user")
+            }
+            setLoading(false)
+          })
+      } catch {
+        localStorage.removeItem("teamhub-user")
+        setLoading(false)
+      }
+    } else {
+      setLoading(false)
+    }
   }, [])
 
   const handleLogin = async () => {
@@ -639,6 +658,24 @@ function IdeasBoard({ user, table, title, emoji }) {
   const [adding, setAdding] = useState(false)
   const [editId, setEditId] = useState(null)
   const [editForm, setEditForm] = useState(null)
+  const [q, setQ] = useState("")
+  const [dateSel, setDateSel] = useState("all") // all | 0 | 1 | 2 | 3 | pick
+  const [pickDate, setPickDate] = useState("")
+
+  const pkKey = (ts) => {
+    if (!ts) return "unknown"
+    let t = String(ts); if (!/[zZ]|[+-]\d\d:?\d\d$/.test(t)) t += "Z"
+    const d = new Date(t); if (isNaN(d)) return "unknown"
+    return d.toLocaleDateString("en-CA", { timeZone:"Asia/Karachi" })
+  }
+  const keyDaysAgo = (n) => { const d = new Date(Date.now() - n*86400000); return d.toLocaleDateString("en-CA", { timeZone:"Asia/Karachi" }) }
+  const dayLabel = (k) => {
+    if (k === "unknown") return "Date nahi pata"
+    if (k === keyDaysAgo(0)) return "Today"
+    if (k === keyDaysAgo(1)) return "Yesterday"
+    const [y,m,d] = k.split("-").map(Number)
+    return new Date(Date.UTC(y,m-1,d)).toLocaleDateString("en-GB", { timeZone:"UTC", weekday:"short", day:"numeric", month:"short", year:"numeric" })
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -672,6 +709,20 @@ function IdeasBoard({ user, table, title, emoji }) {
 
   if (loading) return <p style={{ color:C.textMuted, fontSize:13 }}>Loading...</p>
 
+  const needle = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const wantKey = dateSel === "all" ? null : dateSel === "pick" ? pickDate : keyDaysAgo(Number(dateSel))
+  const shown = ideas.filter(i => {
+    if (wantKey && pkKey(i.created_at) !== wantKey) return false
+    if (!needle.length) return true
+    const hay = `${i.name||""} ${i.description||""} ${i.link||""} ${i.added_by||""}`.toLowerCase()
+    return needle.every(w => hay.includes(w))
+  })
+  const groupMap = {}
+  shown.forEach(i => { const k = pkKey(i.created_at); (groupMap[k] = groupMap[k] || []).push(i) })
+  const groups = Object.entries(groupMap).sort((a,b) => b[0].localeCompare(a[0]))
+  const countFor = (n) => ideas.filter(i => pkKey(i.created_at) === keyDaysAgo(n)).length
+  const chip = (active) => ({ background: active ? C.primary : C.surface, color: active ? "#fff" : C.text, border:`1px solid ${active ? C.primary : C.border}`, padding:"6px 12px", borderRadius:20, fontSize:12, cursor:"pointer", fontWeight:600 })
+
   return (
     <div>
       <div style={{ background:C.warningLight, border:`1px solid ${C.warning}`, borderRadius:10, padding:"12px 16px", marginBottom:16, fontSize:13, color:C.warning }}>
@@ -684,6 +735,20 @@ function IdeasBoard({ user, table, title, emoji }) {
         </button>
       </div>
 
+      <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:12, marginBottom:16 }}>
+        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="🔍 Search — e.g. hair cutting, carpenter..." style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:8, padding:"9px 12px", fontSize:13, boxSizing:"border-box", marginBottom:10 }} />
+        <div style={{ display:"flex", flexWrap:"wrap", gap:6, alignItems:"center" }}>
+          <button onClick={()=>setDateSel("all")} style={chip(dateSel==="all")}>All ({ideas.length})</button>
+          <button onClick={()=>setDateSel("0")} style={chip(dateSel==="0")}>Today ({countFor(0)})</button>
+          <button onClick={()=>setDateSel("1")} style={chip(dateSel==="1")}>Yesterday ({countFor(1)})</button>
+          <button onClick={()=>setDateSel("2")} style={chip(dateSel==="2")}>2 days ago ({countFor(2)})</button>
+          <button onClick={()=>setDateSel("3")} style={chip(dateSel==="3")}>3 days ago ({countFor(3)})</button>
+          <input type="date" value={pickDate} onChange={e=>{ setPickDate(e.target.value); setDateSel(e.target.value ? "pick" : "all") }} style={{ border:`1px solid ${dateSel==="pick" ? C.primary : C.border}`, borderRadius:8, padding:"5px 8px", fontSize:12 }} />
+          {(q || dateSel!=="all") && <button onClick={()=>{ setQ(""); setDateSel("all"); setPickDate("") }} style={{ background:"transparent", border:"none", color:C.danger, fontSize:12, cursor:"pointer", fontWeight:600 }}>✕ Clear</button>}
+        </div>
+        <p style={{ color:C.textMuted, fontSize:11, marginTop:8 }}>{shown.length} result{shown.length===1?"":"s"}</p>
+      </div>
+
       {adding && (
         <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:16, marginBottom:14 }}>
           <input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="Idea Name *" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", marginBottom:10 }} />
@@ -693,13 +758,16 @@ function IdeasBoard({ user, table, title, emoji }) {
         </div>
       )}
 
-      {ideas.length === 0 ? (
+{shown.length === 0 ? (
         <div style={{ textAlign:"center", padding:30, background:C.surface, border:`1px dashed ${C.border}`, borderRadius:10 }}>
-          <p style={{ color:C.textMuted, fontSize:14 }}>{emoji} Abhi tak koi idea nahi. Pehla idea share karo!</p>
+          <p style={{ color:C.textMuted, fontSize:14 }}>{ideas.length === 0 ? `${emoji} Abhi tak koi idea nahi. Pehla idea share karo!` : "🔍 Is date / search pe kuch nahi mila."}</p>
         </div>
       ) : (
-        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))", gap:12 }}>
-          {ideas.map(idea => editId === idea.id ? (
+        groups.map(([dk, items]) => (
+          <div key={dk} style={{ marginBottom:20 }}>
+            <p style={{ color:C.text, fontSize:13, fontWeight:700, marginBottom:8 }}>📅 {dayLabel(dk)} <span style={{ color:C.textMuted, fontWeight:500 }}>· {items.length}</span></p>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))", gap:12 }}>
+              {items.map(idea => editId === idea.id ? (
             <div key={idea.id} style={{ background:C.surface, border:`2px solid ${C.primary}`, borderRadius:10, padding:14 }}>
               <input value={editForm.name} onChange={e=>setEditForm(f=>({...f,name:e.target.value}))} style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"6px 10px", fontSize:13, boxSizing:"border-box", marginBottom:8 }} />
               <textarea value={editForm.description||""} onChange={e=>setEditForm(f=>({...f,description:e.target.value}))} rows={2} style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"6px 10px", fontSize:13, boxSizing:"border-box", marginBottom:8, resize:"vertical", fontFamily:"inherit" }} />
@@ -724,7 +792,9 @@ function IdeasBoard({ user, table, title, emoji }) {
               </div>
             </div>
           ))}
-        </div>
+            </div>
+          </div>
+        ))
       )}
     </div>
   )
