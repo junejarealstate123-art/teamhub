@@ -1198,14 +1198,108 @@ function GroupMembersManage({ groupId, groupMode, allMembers, refresh, canManage
 // ============ SHARED: Groups Section ============
 function GroupsSection({ data, refresh, groupType, sectionLabel }) {
   const C = useC()
-  const [form, setForm] = useState({ name:"", description:"", team_lead_id:"" })
+  const [form, setForm] = useState({ name:"", description:"", team_lead_id:"", folder:"" })
   const [adding, setAdding] = useState(false)
   const [selectedTeam, setSelectedTeam] = useState(null)
   const [editId, setEditId] = useState(null)
   const [editForm, setEditForm] = useState(null)
+  const [dragId, setDragId] = useState(null)
+  const [overKey, setOverKey] = useState(null)
+  const [ov, setOv] = useState({})
+  const [newGroup, setNewGroup] = useState(null)
+  const foldersKey = 'teamhub-folders-' + groupType
+  const [collapsed, setCollapsed] = useState(() => { try { return JSON.parse(localStorage.getItem(foldersKey) || '{}') } catch { return {} } })
 
-  const groups = data.teams.filter(t => (t.group_type || 'team') === groupType)
+  useEffect(() => { setOv({}) }, [data.teams])
+
   const isCGP = groupType === 'cgp'
+  const groups = data.teams
+    .filter(t => (t.group_type || 'team') === groupType)
+    .map(t => ov[t.id] ? { ...t, ...ov[t.id] } : t)
+    .sort((a,b) => ((a.sort_order ?? 1e9) - (b.sort_order ?? 1e9)) || String(a.created_at||'').localeCompare(String(b.created_at||'')))
+  const folders = []
+  groups.forEach(t => { if (t.folder && !folders.includes(t.folder)) folders.push(t.folder) })
+  const displayList = [...folders.flatMap(f => groups.filter(t => t.folder === f)), ...groups.filter(t => !t.folder)]
+
+  const toggleFolder = (key) => {
+    setCollapsed(prev => { const next = { ...prev, [key]: !prev[key] }; try { localStorage.setItem(foldersKey, JSON.stringify(next)) } catch {} ; return next })
+  }
+
+  const sqlMissing = (error) => error && /sort_order|folder|column/i.test(error.message || "")
+
+  // Save new order + folders (only rows that changed)
+  const persist = async (list) => {
+    const changes = []
+    list.forEach((t, i) => {
+      const so = (i + 1) * 100
+      const fo = t.folder || null
+      const orig = groups.find(g => g.id === t.id)
+      if (!orig || orig.sort_order !== so || (orig.folder || null) !== fo) changes.push({ id:t.id, sort_order:so, folder:fo })
+    })
+    if (!changes.length) return
+    setOv(prev => { const n = { ...prev }; changes.forEach(c => { n[c.id] = { sort_order:c.sort_order, folder:c.folder } }); return n })
+    const results = await Promise.all(changes.map(c => supabase.from('teams').update({ sort_order:c.sort_order, folder:c.folder }).eq('id', c.id)))
+    const err = results.find(r => r.error)?.error
+    if (err) {
+      setOv({})
+      alert(sqlMissing(err) ? "Pehle Supabase mein naya SQL (teams_folders.sql) chalao, phir drag/group kaam karega." : "Save nahi hua: " + err.message)
+    }
+  }
+
+  const dropOnTeam = (targetId) => {
+    if (!dragId || dragId === targetId) return
+    const d = displayList.find(t => t.id === dragId)
+    const target = displayList.find(t => t.id === targetId)
+    if (!d || !target) return
+    const list = displayList.filter(t => t.id !== dragId)
+    list.splice(list.indexOf(target), 0, { ...d, folder: target.folder || null })
+    persist(list)
+  }
+
+  const dropOnFolder = (key) => {
+    if (!dragId) return
+    const d = displayList.find(t => t.id === dragId)
+    if (!d) return
+    const folder = key === '__u' ? null : key
+    const list = displayList.filter(t => t.id !== dragId)
+    let idx = list.length
+    if (folder) { const last = list.map(t => t.folder).lastIndexOf(folder); if (last >= 0) idx = last + 1 }
+    list.splice(idx, 0, { ...d, folder })
+    if (collapsed[key]) toggleFolder(key)
+    persist(list)
+  }
+
+  const createGroup = async () => {
+    const name = (newGroup?.name || "").trim()
+    if (!name) return alert("Group ka naam likho")
+    if (!newGroup.ids.length) return alert("Kam se kam ek team chuno")
+    const picked = displayList.filter(t => newGroup.ids.includes(t.id)).map(t => ({ ...t, folder:name }))
+    const rest = displayList.filter(t => !newGroup.ids.includes(t.id))
+    let idx = rest.length
+    const last = rest.map(t => t.folder).lastIndexOf(name)
+    if (last >= 0) idx = last + 1
+    else { const first = displayList.findIndex(t => newGroup.ids.includes(t.id)); idx = Math.min(first, rest.length) }
+    rest.splice(idx, 0, ...picked)
+    setNewGroup(null)
+    await persist(rest)
+  }
+
+  const renameFolder = async (oldName) => {
+    const nn = (prompt("Group ka naya naam:", oldName) || "").trim()
+    if (!nn || nn === oldName) return
+    const ids = groups.filter(t => t.folder === oldName).map(t => t.id)
+    const { error } = await supabase.from('teams').update({ folder:nn }).in('id', ids)
+    if (error) return alert("Save nahi hua: " + error.message)
+    refresh()
+  }
+
+  const removeFolder = async (name) => {
+    if (!confirm(`"${name}" group hatana hai? Teams delete NAHI hongi, sirf Ungrouped mein chali jayengi.`)) return
+    const ids = groups.filter(t => t.folder === name).map(t => t.id)
+    const { error } = await supabase.from('teams').update({ folder:null }).in('id', ids)
+    if (error) return alert("Save nahi hua: " + error.message)
+    refresh()
+  }
 
   // Assign a member to this group (finds empty CGP slot if needed)
   const assignLeadToGroup = async (leadId, teamId) => {
@@ -1229,9 +1323,18 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
   const addTeam = async () => {
     if (!form.name.trim()) return alert("Name zaroori hai!")
     const id = "team"+Date.now()
-    await supabase.from('teams').insert({ id, name:form.name, description:form.description, team_lead_id:form.team_lead_id||null, group_type:groupType })
+    const maxSort = groups.reduce((m, t) => Math.max(m, t.sort_order || 0), 0)
+    const folderVal = (form.folder || "").trim()
+    const row = { id, name:form.name, description:form.description, team_lead_id:form.team_lead_id||null, group_type:groupType, sort_order:maxSort + 100 }
+    if (folderVal) row.folder = folderVal
+    let { error } = await supabase.from('teams').insert(row)
+    if (sqlMissing(error)) {
+      // SQL abhi nahi chala — purane tareeqe se bana do
+      ({ error } = await supabase.from('teams').insert({ id, name:form.name, description:form.description, team_lead_id:form.team_lead_id||null, group_type:groupType }))
+    }
+    if (error) return alert("Team nahi bani: " + error.message)
     if (form.team_lead_id) await assignLeadToGroup(form.team_lead_id, id)
-    setForm({ name:"", description:"", team_lead_id:"" })
+    setForm({ name:"", description:"", team_lead_id:"", folder:"" })
     setAdding(false)
     refresh()
   }
@@ -1242,7 +1345,12 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
     if (oldTeam?.team_lead_id && oldTeam.team_lead_id !== editForm.team_lead_id && !isCGP) {
       await supabase.from('members').update({ is_team_lead:false }).eq('id', oldTeam.team_lead_id)
     }
-    await supabase.from('teams').update({ name:editForm.name, description:editForm.description, team_lead_id:editForm.team_lead_id||null }).eq('id', editId)
+    const upd = { name:editForm.name, description:editForm.description, team_lead_id:editForm.team_lead_id||null }
+    const oldFolder = oldTeam?.folder || ""
+    const newFolder = (editForm.folder || "").trim()
+    if (newFolder !== oldFolder) upd.folder = newFolder || null
+    const { error } = await supabase.from('teams').update(upd).eq('id', editId)
+    if (error) return alert(sqlMissing(error) ? "Group save karne ke liye pehle teams_folders.sql chalao." : "Save nahi hua: " + error.message)
     if (editForm.team_lead_id) await assignLeadToGroup(editForm.team_lead_id, editId)
     setEditId(null); setEditForm(null)
     refresh()
@@ -1294,10 +1402,35 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
     <div>
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
         <h2 style={{ color:C.text, fontSize:20, fontWeight:700 }}>{sectionLabel} ({groups.length})</h2>
-        <button onClick={()=>setAdding(!adding)} style={{ background:C.primary, border:"none", color:"#fff", padding:"9px 20px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
-          {adding ? "Cancel" : `+ Add ${sectionLabel === "Teams" ? "Team" : "CGP"}`}
-        </button>
+        <div style={{ display:"flex", gap:8 }}>
+          <button onClick={()=>setNewGroup(newGroup ? null : { name:"", ids:[] })} style={{ background:"transparent", border:`1px solid ${C.primary}`, color:C.primary, padding:"9px 16px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
+            {newGroup ? "Cancel" : "📁 + New Group"}
+          </button>
+          <button onClick={()=>setAdding(!adding)} style={{ background:C.primary, border:"none", color:"#fff", padding:"9px 20px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
+            {adding ? "Cancel" : `+ Add ${sectionLabel === "Teams" ? "Team" : "CGP"}`}
+          </button>
+        </div>
       </div>
+
+      <datalist id={`folders-${groupType}`}>{folders.map(f => <option key={f} value={f} />)}</datalist>
+
+      {newGroup && (
+        <div style={{ background:C.surface, border:`2px solid ${C.primary}`, borderRadius:12, padding:20, marginBottom:20 }}>
+          <p style={{ color:C.text, fontSize:14, fontWeight:700, marginBottom:10 }}>📁 New Group</p>
+          <input value={newGroup.name} onChange={e=>setNewGroup(g=>({...g, name:e.target.value}))} list={`folders-${groupType}`} placeholder="Group ka naam, jaise Hussain group" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:8, padding:"9px 12px", fontSize:13, boxSizing:"border-box", marginBottom:12 }} />
+          <p style={{ color:C.textMuted, fontSize:12, marginBottom:8 }}>Is group mein kaunsi {sectionLabel === "Teams" ? "teams" : "CGPs"} daalni hain? ({newGroup.ids.length} selected)</p>
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(240px,1fr))", gap:6, maxHeight:280, overflowY:"auto", marginBottom:14 }}>
+            {displayList.map(t => (
+              <label key={t.id} style={{ display:"flex", alignItems:"center", gap:8, padding:"7px 10px", border:`1px solid ${newGroup.ids.includes(t.id) ? C.primary : C.border}`, borderRadius:8, cursor:"pointer", fontSize:13, color:C.text }}>
+                <input type="checkbox" checked={newGroup.ids.includes(t.id)} onChange={e=>setNewGroup(g=>({...g, ids: e.target.checked ? [...g.ids, t.id] : g.ids.filter(x=>x!==t.id)}))} />
+                <span style={{ flex:1 }}>{t.name}</span>
+                {t.folder && <span style={{ color:C.textMuted, fontSize:11 }}>📁 {t.folder}</span>}
+              </label>
+            ))}
+          </div>
+          <button onClick={createGroup} style={{ background:C.primary, border:"none", color:"#fff", padding:"9px 20px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>Create Group</button>
+        </div>
+      )}
 
       {adding && (
         <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:12, padding:20, marginBottom:20 }}>
@@ -1307,12 +1440,14 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
             <option value="">-- No Lead --</option>
             {data.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
+          <input value={form.folder} onChange={e=>setForm(f=>({...f,folder:e.target.value}))} list={`folders-${groupType}`} placeholder="📁 Group (optional)" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:8, padding:"9px 12px", fontSize:13, boxSizing:"border-box", marginBottom:12 }} />
           <button onClick={addTeam} style={{ background:C.primary, border:"none", color:"#fff", padding:"9px 20px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>Create</button>
         </div>
       )}
 
       <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
-        {groups.map(t => editId === t.id ? (
+        {(() => {
+          const renderTeam = (t) => editId === t.id ? (
           <div key={t.id} style={{ background:C.surface, border:`2px solid ${C.primary}`, borderRadius:12, padding:16 }}>
             <input value={editForm.name} onChange={e=>setEditForm(f=>({...f,name:e.target.value}))} style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", marginBottom:8 }} />
             <input value={editForm.description} onChange={e=>setEditForm(f=>({...f,description:e.target.value}))} placeholder="Description" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", marginBottom:8 }} />
@@ -1320,21 +1455,43 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
               <option value="">-- No Lead --</option>
               {data.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
+            <input value={editForm.folder||""} onChange={e=>setEditForm(f=>({...f,folder:e.target.value}))} list={`folders-${groupType}`} placeholder="📁 Group (khali = Ungrouped)" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", marginBottom:10 }} />
             <button onClick={saveEdit} style={{ background:C.success, border:"none", color:"#fff", padding:"7px 16px", borderRadius:6, fontSize:12, cursor:"pointer", marginRight:6, fontWeight:600 }}>Save</button>
             <button onClick={()=>{setEditId(null);setEditForm(null)}} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"7px 16px", borderRadius:6, fontSize:12, cursor:"pointer" }}>Cancel</button>
           </div>
         ) : (
-          <div key={t.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:"14px 18px", display:"flex", alignItems:"center", gap:14 }}>
+          <div key={t.id} draggable onDragStart={e=>{ setDragId(t.id); try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", t.id) } catch {} }} onDragEnd={()=>{ setDragId(null); setOverKey(null) }} onDragOver={e=>{ e.preventDefault(); if (overKey !== t.id) setOverKey(t.id) }} onDrop={e=>{ e.preventDefault(); dropOnTeam(t.id); setDragId(null); setOverKey(null) }} style={{ background:C.surface, border: overKey === t.id && dragId && dragId !== t.id ? `2px dashed ${C.primary}` : `1px solid ${C.border}`, borderRadius:10, padding:"14px 18px", display:"flex", alignItems:"center", gap:14, opacity: dragId === t.id ? 0.4 : 1, cursor:"grab" }}>
+            <span title="Drag karke order badlo" style={{ color:C.textLight, fontSize:16, userSelect:"none" }}>⋮⋮</span>
             <div style={{ width:44, height:44, borderRadius:10, background:getColor(t.id), display:"flex", alignItems:"center", justifyContent:"center", fontSize:18, color:"#fff" }}>{groupType === 'cgp' ? "🚀" : "👥"}</div>
             <div style={{ flex:1, cursor:"pointer" }} onClick={()=>setSelectedTeam(t.id)}>
               <p style={{ color:C.text, fontSize:15, fontWeight:600 }}>{t.name}</p>
               <p style={{ color:C.textMuted, fontSize:12 }}>{t.description || "No description"} · 👤 {data.members.filter(m => isCGP ? (m.cgp_id===t.id || m.cgp_id_2===t.id || m.cgp_id_3===t.id) : (m.team_id===t.id || m.team_id_2===t.id || m.team_id_3===t.id)).length} · 📊 {data.accounts.filter(a=>a.team_id===t.id).length}</p>
             </div>
             <button onClick={()=>setSelectedTeam(t.id)} style={{ background:C.primaryLight, border:"none", color:C.primary, padding:"7px 14px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>Open →</button>
-            <button onClick={()=>{setEditId(t.id); setEditForm({name:t.name, description:t.description||"", team_lead_id:t.team_lead_id||""})}} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"7px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>Edit</button>
+            <button onClick={()=>{setEditId(t.id); setEditForm({name:t.name, description:t.description||"", team_lead_id:t.team_lead_id||"", folder:t.folder||""})}} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"7px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>Edit</button>
             <button onClick={()=>deleteTeam(t.id)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, padding:"7px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>✕</button>
           </div>
-        ))}
+        )
+          const folderHead = (key, label, count, isReal) => (
+            <div key={"fh-"+key} onClick={()=>toggleFolder(key)} onDragOver={e=>{ e.preventDefault(); if (overKey !== "f:"+key) setOverKey("f:"+key) }} onDrop={e=>{ e.preventDefault(); dropOnFolder(key); setDragId(null); setOverKey(null) }} style={{ display:"flex", alignItems:"center", gap:8, padding:"9px 12px", marginTop:10, borderRadius:8, background: overKey === "f:"+key && dragId ? C.primaryLight : C.bg, border: overKey === "f:"+key && dragId ? `2px dashed ${C.primary}` : `1px solid ${C.border}`, cursor:"pointer", userSelect:"none" }}>
+              <span style={{ color:C.textMuted, fontSize:12, width:12 }}>{collapsed[key] ? "▶" : "▼"}</span>
+              <span style={{ fontSize:15 }}>📁</span>
+              <span style={{ color:C.text, fontSize:14, fontWeight:700, flex:1 }}>{label} <span style={{ color:C.textMuted, fontWeight:500 }}>({count})</span></span>
+              {isReal && <button onClick={e=>{ e.stopPropagation(); renameFolder(key) }} title="Naam badlo" style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"4px 10px", borderRadius:6, fontSize:11, cursor:"pointer" }}>✏️ Rename</button>}
+              {isReal && <button onClick={e=>{ e.stopPropagation(); removeFolder(key) }} title="Group hatao (teams safe rahengi)" style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, padding:"4px 10px", borderRadius:6, fontSize:11, cursor:"pointer" }}>✕</button>}
+            </div>
+          )
+          if (!folders.length) return displayList.map(renderTeam)
+          const ungrouped = displayList.filter(t => !t.folder)
+          return [
+            ...folders.flatMap(f => {
+              const items = displayList.filter(t => t.folder === f)
+              return [folderHead(f, f, items.length, true), ...(collapsed[f] ? [] : items.map(renderTeam))]
+            }),
+            folderHead("__u", "Ungrouped", ungrouped.length, false),
+            ...(collapsed["__u"] ? [] : ungrouped.map(renderTeam)),
+          ]
+        })()}
         {groups.length === 0 && !adding && (
           <div style={{ background:C.surface, border:`1px dashed ${C.border}`, borderRadius:12, padding:30, textAlign:"center" }}>
             <p style={{ color:C.textMuted, fontSize:14 }}>Koi {sectionLabel === "Teams" ? "team" : "CGP"} nahi hai. Add karo.</p>
