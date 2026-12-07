@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react'
+import { useState, useEffect, useCallback, createContext, useContext, cloneElement } from 'react'
 import { supabase } from './supabase'
 
 // ============ TIMEZONE: PAKISTAN (Asia/Karachi) LOCKED ============
@@ -244,7 +244,8 @@ function LoginScreen({ form, setForm, onLogin, error }) {
 }
 
 // ============ SHARED: TikTok Sheet ============
-function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
+function TikTokSheet({ teamId, canEdit, filterByUserId, userName, viewerId, canRequest }) {
+  const canCheck = canRequest ?? canEdit   // admin / team lead: can ask for a change and check it
   const C = useC()
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
@@ -257,6 +258,7 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
   const [editForm, setEditForm] = useState(null)
   const [expandedId, setExpandedId] = useState(null)
   const [commentText, setCommentText] = useState({})
+  const [reqFlag, setReqFlag] = useState({})
   const [dragId, setDragId] = useState(null)
   const td = today()
 
@@ -338,10 +340,22 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
     const text = (commentText[accId]||"").trim()
     if (!text) return
     const author = userName || "User"
-    await supabase.from('account_comments').insert({ id:"c"+Date.now(), account_id:accId, author, text })
+    const isReq = canCheck && !!reqFlag[accId]
+    await supabase.from('account_comments').insert({ id:"c"+Date.now(), account_id:accId, author, text, ...(isReq ? { is_request:true, req_state:'open' } : {}) })
     setCommentText(t => ({...t, [accId]:""}))
+    setReqFlag(f => ({...f, [accId]:false}))
     load()
   }
+
+  // change request: owner presses Done, admin / team lead presses OK or Not done
+  const setReq = async (c, state, note) => {
+    const now = new Date().toISOString(), who = userName || "User"
+    const upd = state === 'done' ? { req_state:'done', done_by:who, done_at:now } : { req_state:state, checked_by:who, checked_at:now, back_note: state === 'open' ? (note || null) : null }
+    const { error } = await supabase.from('account_comments').update(upd).eq('id', c.id)
+    if (error) return alert("Save nahi hua: " + error.message)
+    load()
+  }
+  const sendBack = (c) => { const why = prompt("Kya abhi bhi theek nahi hua?"); if (why !== null) setReq(c, 'open', why.trim()) }
 
   const deleteComment = async (id) => {
     if (!confirm("Delete comment?")) return
@@ -473,7 +487,12 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
                 <tr key={acc.id} draggable={canEdit} onDragStart={()=>handleDragStart(acc.id)} onDragOver={handleDragOver} onDrop={()=>handleDrop(acc.id, displayAccounts)} style={{ borderBottom:`1px solid ${C.border}`, opacity: dragId===acc.id ? 0.4 : 1 }}>
                   {canEdit && <td style={{ padding:"10px 6px", textAlign:"center", color:C.textLight, cursor:"grab", userSelect:"none", fontSize:16 }}>≡</td>}
                   <td style={{ padding:"10px 12px", color:C.textMuted }}>{idx+1}</td>
-                  <td style={{ padding:"10px 12px", color:C.text, fontWeight:500 }}>{acc.account_name}</td>
+                  <td style={{ padding:"10px 12px", color:C.text, fontWeight:500 }}>{acc.account_name}
+                    {(() => { const reqs = accComments.filter(c => c.is_request && c.req_state && c.req_state !== 'ok'); if (!reqs.length) return null
+                      const open = reqs.filter(c => c.req_state === 'open'), first = open[0] || reqs[0]
+                      const txt = open.length ? `Change: ${first.text.length > 34 ? first.text.slice(0,34) + "…" : first.text}` : "Changed, waiting check"
+                      return <div><button onClick={()=>setExpandedId(acc.id)} title={reqs.map(c=>c.text).join("\n")} style={{ marginTop:4, background: open.length ? (first.back_note ? C.dangerLight : C.warningLight) : C.primaryLight, color: open.length ? (first.back_note ? C.danger : C.warning) : C.primary, border:"none", borderRadius:6, padding:"2px 8px", fontSize:11, fontWeight:600, cursor:"pointer", maxWidth:240, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>⚠ {txt}{reqs.length > 1 ? ` +${reqs.length-1}` : ""}</button></div> })()}
+                  </td>
                   {!filterByUserId && <td style={{ padding:"10px 12px" }}>
                     {acc.assigned_to ? (() => { const m = groupMembers.find(x=>x.id===acc.assigned_to); return m ? <span style={{ background:C.primaryLight, color:C.primary, fontSize:11, padding:"3px 10px", borderRadius:12, fontWeight:600 }}>👤 {m.name}</span> : <span style={{ color:C.textMuted, fontSize:11 }}>?</span> })() : <span style={{ color:C.textLight, fontSize:11 }}>Unassigned</span>}
                   </td>}
@@ -514,7 +533,12 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
                             <div key={c.id} style={{ background:C.surface, borderRadius:6, padding:"8px 10px", border:`1px solid ${C.border}`, display:"flex", justifyContent:"space-between", alignItems:"start", gap:8 }}>
                               <div style={{ flex:1 }}>
                                 <p style={{ color:C.primary, fontSize:11, fontWeight:600 }}>{c.author} <span style={{ color:C.textLight, fontWeight:400 }}>· {new Date(c.created_at).toLocaleString('en-GB',{ timeZone:TZ, day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}</span></p>
+                                {c.is_request && <p style={{ display:"inline-block", marginTop:3, fontSize:10, fontWeight:700, padding:"1px 6px", borderRadius:4, background: c.req_state === 'ok' ? C.successLight : c.req_state === 'done' ? C.primaryLight : C.warningLight, color: c.req_state === 'ok' ? C.success : c.req_state === 'done' ? C.primary : C.warning }}>{c.req_state === 'ok' ? "✓ CHANGE DONE" : c.req_state === 'done' ? "CHANGED — WAITING CHECK" : "CHANGE REQUEST"}</p>}
                                 <p style={{ color:C.text, fontSize:13, marginTop:2, whiteSpace:"pre-wrap" }}>{c.text}</p>
+                                {c.is_request && c.req_state === 'open' && c.back_note && <p style={{ color:C.danger, fontSize:12, marginTop:2 }}>↩ Not done yet: {c.back_note}</p>}
+                                {c.is_request && c.done_by && c.req_state !== 'open' && <p style={{ color:C.textMuted, fontSize:11, marginTop:2 }}>Done by {c.done_by}{c.checked_by && c.req_state === 'ok' ? ` · checked by ${c.checked_by}` : ""}</p>}
+                                {c.is_request && c.req_state === 'open' && (canEdit || (viewerId && viewerId === acc.assigned_to)) && <button onClick={()=>setReq(c, 'done')} style={{ marginTop:6, background:C.success, border:"none", color:"#fff", fontSize:11, padding:"4px 10px", borderRadius:5, cursor:"pointer", fontWeight:600 }}>✓ Done</button>}
+                                {c.is_request && c.req_state === 'done' && canCheck && <span style={{ display:"inline-flex", gap:6, marginTop:6 }}><button onClick={()=>setReq(c, 'ok')} style={{ background:C.success, border:"none", color:"#fff", fontSize:11, padding:"4px 10px", borderRadius:5, cursor:"pointer", fontWeight:600 }}>OK</button><button onClick={()=>sendBack(c)} style={{ background:"transparent", border:`1px solid ${C.danger}`, color:C.danger, fontSize:11, padding:"4px 10px", borderRadius:5, cursor:"pointer", fontWeight:600 }}>Not done</button></span>}
                               </div>
                               <button onClick={()=>deleteComment(c.id)} style={{ background:"transparent", border:"none", color:C.danger, fontSize:12, cursor:"pointer", padding:"2px 6px" }} title="Delete">✕</button>
                             </div>
@@ -524,6 +548,7 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
                           <input value={commentText[acc.id]||""} onChange={e=>setCommentText(t=>({...t,[acc.id]:e.target.value}))} onKeyDown={e=>e.key==="Enter"&&addComment(acc.id)} placeholder="Note / change likho..." style={{ flex:1, border:`1px solid ${C.border}`, borderRadius:6, padding:"7px 10px", fontSize:13, boxSizing:"border-box" }} />
                           <button onClick={()=>addComment(acc.id)} style={{ background:C.primary, border:"none", color:"#fff", padding:"7px 16px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>Add</button>
                         </div>
+                        {canCheck && <label style={{ display:"flex", alignItems:"center", gap:6, marginTop:8, fontSize:12, color:C.textMuted, cursor:"pointer" }}><input type="checkbox" checked={!!reqFlag[acc.id]} onChange={e=>setReqFlag(f=>({...f,[acc.id]:e.target.checked}))} /> This is a change request (shows next to the account name until it is done and checked)</label>}
                       </td>
                     </tr>
                   )
@@ -801,7 +826,7 @@ function IdeasBoard({ user, table, title, emoji }) {
 }
 
 // ============ SHARED: Member Form Fields (for both admin + team lead create/edit) ============
-function MemberFormFields({ form, setForm, showTeam=false, showCgp=false, teamGroups=[], cgpGroups=[] }) {
+function MemberFormFields({ form, setForm, showTeam=false, showCgp=false, teamGroups=[], cgpGroups=[], showExtras=false }) {
   const C = useC()
   return (
     <>
@@ -877,6 +902,27 @@ function MemberFormFields({ form, setForm, showTeam=false, showCgp=false, teamGr
           )}
         </div>
       )}
+      {showExtras && (
+        <div style={{ background:C.successLight, border:`1px solid ${C.success}`, borderRadius:8, padding:12, marginBottom:10 }}>
+          <p style={{ color:C.success, fontSize:12, fontWeight:600, marginBottom:8 }}>➕ Extra details</p>
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))", gap:10 }}>
+            {[
+              ["Level", <select value={form.level||""} onChange={e=>setForm(f=>({...f,level:e.target.value}))}><option value="">—</option>{["L1","L2","L3","L4"].map(l=><option key={l}>{l}</option>)}</select>],
+              ["Joining date", <input type="date" value={form.joined_at||""} onChange={e=>setForm(f=>({...f,joined_at:e.target.value}))} />],
+              ["Shift confirmed?", <select value={form.shift_confirmed === false ? "no" : form.shift_confirmed ? "yes" : ""} onChange={e=>setForm(f=>({...f,shift_confirmed: e.target.value === "" ? null : e.target.value === "yes"}))}><option value="">—</option><option value="yes">Yes</option><option value="no">Not yet</option></select>],
+              ["Main accounts target", <input type="number" min="0" value={form.main_target ?? ""} onChange={e=>setForm(f=>({...f,main_target:e.target.value}))} />],
+              ["Backup accounts target", <input type="number" min="0" value={form.backup_target ?? ""} onChange={e=>setForm(f=>({...f,backup_target:e.target.value}))} />],
+              ["Can edit accounts", <select value={form.acc_access||"none"} onChange={e=>setForm(f=>({...f,acc_access:e.target.value}))}>{Object.entries(ACC_ACCESS).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select>],
+              ["Work phone", <select value={form.work_phone||""} onChange={e=>setForm(f=>({...f,work_phone:e.target.value}))}><option value="">—</option><option value="has">Has phone</option><option value="buy">Needs to buy</option><option value="confirm">Confirm</option></select>],
+            ].map(([label, el]) => (
+              <div key={label}>
+                <label style={{ color:C.textMuted, fontSize:11, display:"block", marginBottom:3 }}>{label}</label>
+                {cloneElement(el, { style:{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" } })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {showTeam && (
         <div style={{ background:C.purpleLight, border:`1px solid ${C.purple}`, borderRadius:8, padding:"10px 14px", marginTop:10 }}>
           <label style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer", color:C.purple, fontSize:13, fontWeight:600 }}>
@@ -893,8 +939,13 @@ function MemberFormFields({ form, setForm, showTeam=false, showCgp=false, teamGr
 const emptyMemberForm = () => ({
   name:"", email:"", password:"", role:"", phone:"",
   checkin_time:"09:00", end_time:"18:00", grace_minutes:15,
-  job_description:"", team_id:"", team_id_2:"", team_id_3:"", cgp_id:"", cgp_id_2:"", cgp_id_3:"", is_manager:false
+  job_description:"", team_id:"", team_id_2:"", team_id_3:"", cgp_id:"", cgp_id_2:"", cgp_id_3:"", is_manager:false,
+  level:"", joined_at:"", shift_confirmed:null, main_target:"", backup_target:"", acc_access:"none", work_phone:""
 })
+// extra member fields, ready to save
+const memberExtras = (f) => ({ level:f.level||null, joined_at:f.joined_at||null, shift_confirmed: f.shift_confirmed ?? null,
+  main_target: f.main_target === "" || f.main_target == null ? null : Number(f.main_target), backup_target: f.backup_target === "" || f.backup_target == null ? null : Number(f.backup_target),
+  acc_access: f.acc_access || "none", work_phone: f.work_phone || null })
 
 // ============ SHARED: Gmail Credentials Vault ============
 function GmailAccounts({ teamId, canEdit }) {
@@ -1185,6 +1236,13 @@ function GroupMembersManage({ groupId, groupMode, allMembers, refresh, canManage
               <p style={{ color:C.text, fontSize:13, fontWeight:600 }}>{m.name}</p>
               <p style={{ color:C.textMuted, fontSize:11 }}>{m.role} · 🕐 {to12(m.checkin_time)} → {to12(m.end_time||"18:00")}</p>
             </div>
+            {canManage && !isCGP && (
+              <label style={{ color:C.textMuted, fontSize:11, display:"flex", alignItems:"center", gap:6 }}>Can edit accounts
+                <select value={m.acc_access || "none"} onChange={async e => { const { error } = await supabase.from('members').update({ acc_access:e.target.value }).eq('id', m.id); if (error) alert("Save nahi hua: " + error.message); else refresh() }} style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"4px 6px", fontSize:11 }}>
+                  {Object.entries(ACC_ACCESS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                </select>
+              </label>
+            )}
             {canManage && (
               <button onClick={()=>removeFromGroup(m.id)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, fontSize:11, padding:"5px 10px", borderRadius:6, cursor:"pointer" }}>Remove</button>
             )}
@@ -1387,7 +1445,9 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
         <GroupMembersManage groupId={selectedTeam} groupMode={groupType} allMembers={data.members} refresh={refresh} canManage={true} />
 
         <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginTop:28, marginBottom:12 }}>📊 TikTok Accounts</h3>
-        <TikTokSheet teamId={selectedTeam} canEdit={true} userName="Super Admin" />
+        <TikTokSheet teamId={selectedTeam} canEdit={true} userName="Super Admin" viewerId="admin" />
+
+        {isCGP && <CgpTeams cgpId={selectedTeam} data={data} refresh={refresh} />}
 
         <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginTop:28, marginBottom:12 }}>🔗 Links</h3>
         <TeamLinks teamId={selectedTeam} canEdit={true} />
@@ -1465,7 +1525,7 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
             <div style={{ width:44, height:44, borderRadius:10, background:getColor(t.id), display:"flex", alignItems:"center", justifyContent:"center", fontSize:18, color:"#fff" }}>{groupType === 'cgp' ? "🚀" : "👥"}</div>
             <div style={{ flex:1, cursor:"pointer" }} onClick={()=>setSelectedTeam(t.id)}>
               <p style={{ color:C.text, fontSize:15, fontWeight:600 }}>{t.name}</p>
-              <p style={{ color:C.textMuted, fontSize:12 }}>{t.description || "No description"} · 👤 {data.members.filter(m => isCGP ? (m.cgp_id===t.id || m.cgp_id_2===t.id || m.cgp_id_3===t.id) : (m.team_id===t.id || m.team_id_2===t.id || m.team_id_3===t.id)).length} · 📊 {data.accounts.filter(a=>a.team_id===t.id).length}</p>
+              <p style={{ color:C.textMuted, fontSize:12 }}>{t.description || "No description"} · 👤 {data.members.filter(m => isCGP ? (m.cgp_id===t.id || m.cgp_id_2===t.id || m.cgp_id_3===t.id) : (m.team_id===t.id || m.team_id_2===t.id || m.team_id_3===t.id)).length} · 📊 {data.accounts.filter(a=>a.team_id===t.id).length}{isCGP && data.teams.some(x=>x.parent_id===t.id) ? ` · 👥 ${data.teams.filter(x=>x.parent_id===t.id).length} teams` : ""}{!isCGP && (() => { const l = data.members.find(m=>m.id===t.team_lead_id); return l ? ` · 👑 ${l.name}` : "" })()}</p>
             </div>
             <button onClick={()=>setSelectedTeam(t.id)} style={{ background:C.primaryLight, border:"none", color:C.primary, padding:"7px 14px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>Open →</button>
             <button onClick={()=>{setEditId(t.id); setEditForm({name:t.name, description:t.description||"", team_lead_id:t.team_lead_id||"", folder:t.folder||""})}} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"7px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>Edit</button>
@@ -1608,7 +1668,7 @@ function ManagerMembers({ data, refresh }) {
           <div key={m.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:"14px 18px", display:"flex", alignItems:"center", gap:14 }}>
             <div style={{ width:40, height:40, borderRadius:"50%", background:getColor(m.id), display:"flex", alignItems:"center", justifyContent:"center", fontSize:13, color:"#fff", fontWeight:600 }}>{m.avatar}</div>
             <div style={{ flex:1 }}>
-              <p style={{ color:C.text, fontWeight:600, fontSize:14 }}>{m.name} {m.is_manager && <span style={{background:C.purpleLight, color:C.purple, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👔 MANAGER</span>}</p>
+              <p style={{ color:C.text, fontWeight:600, fontSize:14 }}>{m.name} {m.is_manager && <span style={{background:C.purpleLight, color:C.purple, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👔 MANAGER</span>}{m.level && <span style={{background:C.primaryLight, color:C.primary, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>{m.level}</span>}{stageOf(m) && <span style={{background: stageOf(m).key === "team" ? C.successLight : C.warningLight, color: stageOf(m).key === "team" ? C.success : C.warning, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>{stageOf(m).label}</span>}</p>
               <p style={{ color:C.textMuted, fontSize:12 }}>{m.role} · 🕐 {to12(m.checkin_time)} → {to12(m.end_time||"18:00")} · Grace: {m.grace_minutes ?? 15}m</p>
               {m.job_description && <p style={{ color:C.textLight, fontSize:11, marginTop:2 }}>💼 {m.job_description}</p>}
             </div>
@@ -1656,6 +1716,7 @@ function AdminDashboard({ user, onLogout }) {
     { id:"teams", label:"Teams", icon:"👥" },
     { id:"cgp", label:"CGP", icon:"🚀" },
     { id:"members", label:"Members", icon:"👤" },
+    { id:"newcomers", label:"Newcomers", icon:"🌱" },
     { id:"tasks", label:"Tasks", icon:"✅" },
     { section:"Activity" },
     { id:"attendance", label:"Attendance", icon:"🕐" },
@@ -1677,6 +1738,7 @@ function AdminDashboard({ user, onLogout }) {
         {tab==="teams" && <GroupsSection data={data} refresh={refresh} groupType="team" sectionLabel="Teams" />}
         {tab==="cgp" && <GroupsSection data={data} refresh={refresh} groupType="cgp" sectionLabel="CGP" />}
         {tab==="members" && <AdminMembers data={data} refresh={refresh} />}
+        {tab==="newcomers" && <NewcomersBoard data={data} refresh={refresh} />}
         {tab==="tasks" && <AdminTasks data={data} refresh={refresh} />}
         {tab==="attendance" && <AdminAttendance data={data} refresh={refresh} />}
         {tab==="reports" && <AdminReports data={data} user={user} refresh={refresh} />}
@@ -2335,6 +2397,11 @@ function AdminOverview({ data }) {
   const teamGroups = data.teams.filter(t=>(t.group_type||'team')==='team')
   const cgpGroups = data.teams.filter(t=>t.group_type==='cgp')
 
+  const ytIds = cgpGroups.filter(isYoutube).map(t => t.id), fbIds = cgpGroups.filter(isFacebook).map(t => t.id)
+  const ytCount = data.accounts.filter(a => ytIds.includes(a.team_id)).length
+  const fbCount = data.accounts.filter(a => fbIds.includes(a.team_id)).length
+  const [openReqs, setOpenReqs] = useState(null)
+  useEffect(() => { supabase.from('account_comments').select('id', { count:'exact', head:true }).eq('is_request', true).neq('req_state', 'ok').then(({ count }) => setOpenReqs(count ?? 0)) }, [])
   const ownAccounts = data.accounts.filter(a => (a.account_type||'own') === 'own').length
   const partnershipAccounts = data.accounts.filter(a => a.account_type === 'partnership').length
 
@@ -2349,7 +2416,10 @@ function AdminOverview({ data }) {
     { label:"Total Teams", value: teamGroups.length, color:C.primary },
     { label:"Total CGP", value: cgpGroups.length, color:C.purple },
     { label:"Total Members", value: data.members.length, color:C.success },
-    { label:"Total TikTok Accounts", value: data.accounts.length, color:C.orange },
+    { label:"Total TikTok Accounts", value: data.accounts.length - ytCount - fbCount, color:C.orange },
+    { label:"YouTube Channels", value: ytCount, color:C.danger },
+    { label:"Facebook Pages", value: fbCount, color:C.primary },
+    { label:"Open change requests", value: openReqs ?? "…", color:C.warning },
     { label:"On Time Today", value: ontime, color:C.success },
     { label:"Late Today", value: late, color:C.warning },
     { label:"Absent Today", value: absent, color:C.danger },
@@ -2442,6 +2512,8 @@ function AdminMembers({ data, refresh }) {
 
   const teamGroups = data.teams.filter(t=>(t.group_type||'team')==='team')
   const cgpGroups = data.teams.filter(t=>t.group_type==='cgp')
+  const [profileId, setProfileId] = useState(null)
+  const profileMember = profileId && data.members.find(m => m.id === profileId)
 
   const addMember = async () => {
     if (!form.name||!form.email||!form.role) return alert("Name, email, role zaroori!")
@@ -2454,7 +2526,8 @@ function AdminMembers({ data, refresh }) {
       end_time:form.end_time, grace_minutes:form.grace_minutes,
       job_description:form.job_description||null,
       avatar, is_admin:false, is_team_lead:false, is_manager: !!form.is_manager,
-      team_id:form.team_id||null, team_id_2:form.team_id_2||null, team_id_3:form.team_id_3||null, cgp_id:form.cgp_id||null, cgp_id_2:form.cgp_id_2||null, cgp_id_3:form.cgp_id_3||null
+      team_id:form.team_id||null, team_id_2:form.team_id_2||null, team_id_3:form.team_id_3||null, cgp_id:form.cgp_id||null, cgp_id_2:form.cgp_id_2||null, cgp_id_3:form.cgp_id_3||null,
+      ...memberExtras(form)
     })
     if (error) return alert("Error: " + error.message)
     await supabase.from('member_stats').insert({ member_id:id, late_count:0, strikes:0 })
@@ -2473,7 +2546,8 @@ function AdminMembers({ data, refresh }) {
       end_time:editForm.end_time, grace_minutes:editForm.grace_minutes,
       job_description:editForm.job_description||null,
       avatar, team_id:editForm.team_id||null, team_id_2:editForm.team_id_2||null, team_id_3:editForm.team_id_3||null, cgp_id:editForm.cgp_id||null, cgp_id_2:editForm.cgp_id_2||null, cgp_id_3:editForm.cgp_id_3||null,
-      is_manager: !!editForm.is_manager
+      is_manager: !!editForm.is_manager,
+      ...memberExtras(editForm)
     }).eq('id', editId)
     setEditId(null); setEditForm(null)
     refresh()
@@ -2484,6 +2558,8 @@ function AdminMembers({ data, refresh }) {
     await supabase.from('members').delete().eq('id', id)
     refresh()
   }
+
+  if (profileMember) return <MemberProfile member={profileMember} data={data} onBack={()=>setProfileId(null)} />
 
   return (
     <div>
@@ -2505,14 +2581,14 @@ function AdminMembers({ data, refresh }) {
       )}
       {adding && (
         <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:12, padding:20, marginBottom:20 }}>
-          <MemberFormFields form={form} setForm={setForm} showTeam={true} showCgp={true} teamGroups={teamGroups} cgpGroups={cgpGroups} />
+          <MemberFormFields form={form} setForm={setForm} showTeam={true} showCgp={true} teamGroups={teamGroups} cgpGroups={cgpGroups} showExtras={true} />
           <button onClick={addMember} style={{ background:C.primary, border:"none", color:"#fff", padding:"10px 24px", borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>Save Member</button>
         </div>
       )}
       <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
         {data.members.map(m => editId === m.id ? (
           <div key={m.id} style={{ background:C.surface, border:`2px solid ${C.primary}`, borderRadius:12, padding:18 }}>
-            <MemberFormFields form={editForm} setForm={setEditForm} showTeam={true} showCgp={true} teamGroups={teamGroups} cgpGroups={cgpGroups} />
+            <MemberFormFields form={editForm} setForm={setEditForm} showTeam={true} showCgp={true} teamGroups={teamGroups} cgpGroups={cgpGroups} showExtras={true} />
             <button onClick={saveEdit} style={{ background:C.primary, border:"none", color:"#fff", padding:"8px 18px", borderRadius:6, fontSize:13, cursor:"pointer", fontWeight:600, marginRight:8 }}>Save</button>
             <button onClick={()=>{setEditId(null);setEditForm(null)}} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"8px 18px", borderRadius:6, fontSize:13, cursor:"pointer" }}>Cancel</button>
           </div>
@@ -2520,7 +2596,7 @@ function AdminMembers({ data, refresh }) {
           <div key={m.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:"14px 18px", display:"flex", alignItems:"center", gap:14 }}>
             <div style={{ width:40, height:40, borderRadius:"50%", background:getColor(m.id), display:"flex", alignItems:"center", justifyContent:"center", fontSize:13, color:"#fff", fontWeight:600 }}>{m.avatar}</div>
             <div style={{ flex:1 }}>
-              <p style={{ color:C.text, fontWeight:600, fontSize:14 }}>{m.name} {m.is_team_lead && <span style={{background:C.warningLight, color:C.warning, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👑 LEAD</span>} {m.is_manager && <span style={{background:C.purpleLight, color:C.purple, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👔 MANAGER</span>}</p>
+              <p style={{ color:C.text, fontWeight:600, fontSize:14 }}>{m.name} {m.is_team_lead && <span style={{background:C.warningLight, color:C.warning, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👑 LEAD</span>} {m.is_manager && <span style={{background:C.purpleLight, color:C.purple, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>👔 MANAGER</span>}{m.level && <span style={{background:C.primaryLight, color:C.primary, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>{m.level}</span>}{stageOf(m) && <span style={{background: stageOf(m).key === "team" ? C.successLight : C.warningLight, color: stageOf(m).key === "team" ? C.success : C.warning, fontSize:10, padding:"2px 6px", borderRadius:4, marginLeft:4}}>{stageOf(m).label}</span>}</p>
               <p style={{ color:C.textMuted, fontSize:12 }}>
                 {m.email} · {m.role}{m.phone && ` · 📱 ${m.phone}`} · 🕐 {to12(m.checkin_time)} → {to12(m.end_time||"18:00")} (grace {m.grace_minutes ?? 15}m)
                 {m.team_id && ` · 👥 ${data.teams.find(t=>t.id===m.team_id)?.name || "Team"}`}
@@ -2532,7 +2608,8 @@ function AdminMembers({ data, refresh }) {
               </p>
               {m.job_description && <p style={{ color:C.primary, fontSize:11, marginTop:2 }}>💼 {m.job_description}</p>}
             </div>
-            <button onClick={()=>{setEditId(m.id); setEditForm({name:m.name, email:m.email, password:m.password, role:m.role, phone:m.phone||"", checkin_time:m.checkin_time, end_time:m.end_time||"18:00", grace_minutes:m.grace_minutes??15, job_description:m.job_description||"", team_id:m.team_id||"", team_id_2:m.team_id_2||"", team_id_3:m.team_id_3||"", cgp_id:m.cgp_id||"", cgp_id_2:m.cgp_id_2||"", cgp_id_3:m.cgp_id_3||"", is_manager:!!m.is_manager})}} style={{ background:C.primaryLight, border:"none", color:C.primary, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer", fontWeight:600 }}>Edit</button>
+            <button onClick={()=>{setEditId(m.id); setEditForm({name:m.name, email:m.email, password:m.password, role:m.role, phone:m.phone||"", checkin_time:m.checkin_time, end_time:m.end_time||"18:00", grace_minutes:m.grace_minutes??15, job_description:m.job_description||"", team_id:m.team_id||"", team_id_2:m.team_id_2||"", team_id_3:m.team_id_3||"", cgp_id:m.cgp_id||"", cgp_id_2:m.cgp_id_2||"", cgp_id_3:m.cgp_id_3||"", is_manager:!!m.is_manager, level:m.level||"", joined_at:m.joined_at||"", shift_confirmed:m.shift_confirmed ?? null, main_target:m.main_target ?? "", backup_target:m.backup_target ?? "", acc_access:m.acc_access||"none", work_phone:m.work_phone||""})}} style={{ background:C.primaryLight, border:"none", color:C.primary, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer", fontWeight:600 }}>Edit</button>
+            <button onClick={()=>setProfileId(m.id)} style={{ background:C.successLight, border:"none", color:C.success, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer", fontWeight:600 }}>Profile</button>
             <button onClick={()=>deleteMember(m.id)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer" }}>✕</button>
           </div>
         ))}
@@ -2789,6 +2866,7 @@ function TeamLeadDashboard({ user, onLogout }) {
     if (t.isLeadHere) {
       tabs.push({ id:`team_${i}_members`, label:"Members", icon:"👥" })
       tabs.push({ id:`team_${i}_accounts`, label:"Accounts", icon:"📊" })
+      tabs.push({ id:`team_${i}_activity`, label:"Attendance & Reports", icon:"🕐" })
       tabs.push({ id:`team_${i}_links`, label:"Links", icon:"🔗" })
       tabs.push({ id:`team_${i}_gmail`, label:"Gmail", icon:"📧" })
     } else {
@@ -2845,9 +2923,11 @@ function TeamLeadDashboard({ user, onLogout }) {
                   canEdit={t.isLeadHere}
                   filterByUserId={t.isLeadHere ? null : user.id}
                   userName={user.name}
+                  viewerId={user.id}
                 />
               </div>
             )}
+            {tab===`team_${i}_activity` && t.isLeadHere && <TeamActivity team={t} teamMems={t.teamMems} />}
             {/* Links — only for lead */}
             {tab===`team_${i}_links` && t.isLeadHere && (
               <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>🔗 {t.name} Links</h2><TeamLinks teamId={t.id} canEdit={true} /></div>
@@ -2860,7 +2940,7 @@ function TeamLeadDashboard({ user, onLogout }) {
         ))}
 
         {tab==="cgp" && cgp && <GroupMembersManage groupId={cgp.id} groupMode="cgp" allMembers={members} refresh={refresh} canManage={true} />}
-        {tab==="cgp_accounts" && cgp && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>📊 CGP Accounts</h2><TikTokSheet teamId={cgp.id} canEdit={true} userName={user.name} /></div>}
+        {tab==="cgp_accounts" && cgp && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>📊 CGP Accounts</h2><TikTokSheet teamId={cgp.id} canEdit={true} userName={user.name} viewerId={user.id} /></div>}
         {tab==="cgp_links" && cgp && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>🔗 CGP Links</h2><TeamLinks teamId={cgp.id} canEdit={true} /></div>}
         {tab==="cgp_gmail" && cgp && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>📧 CGP Gmail</h2><GmailAccounts teamId={cgp.id} canEdit={true} /></div>}
         {tab==="mastersheet" && <MasterSheet currentUser={user} />}
@@ -2933,6 +3013,7 @@ function MemberDashboard({ user, onLogout }) {
       teams:teamsOrdered,
       // keep backward compat
       team: teamsOrdered[0] || null, teamMembers: teamsOrdered[0]?.members || [],
+      accAccess: ((allMembersRes.data||[]).find(m => m.id === user.id) || {}).acc_access || "none",
       cgps:cgpsOrdered, cgpMembersMap 
     })
     setLoading(false)
@@ -2968,7 +3049,7 @@ function MemberDashboard({ user, onLogout }) {
         {tab==="tasks" && <MemberTasks data={data} refresh={refresh} />}
         {tab==="report" && <MemberReport data={data} user={user} refresh={refresh} />}
         {myTeams.map((t, i) => tab==="team_"+i && (
-          <MemberGroupView key={t.id} group={t} groupMembers={t.members||[]} groupMode="team" user={user} isLeader={t.isLeadHere} />
+          <MemberGroupView key={t.id} group={t} groupMembers={t.members||[]} groupMode="team" user={user} isLeader={t.isLeadHere} accAccess={data.accAccess} />
         ))}
         {cgps.map((c, i) => tab==="cgp_"+i && <MemberGroupView key={c.id} group={c} groupMembers={(data.cgpMembersMap||{})[c.id]||[]} groupMode="cgp" user={user} isLeader={false} />)}
         {tab==="niche" && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>💡 Niche Ideas</h2><IdeasBoard user={user} table="niche_ideas" title="Niche Ideas Board" emoji="💡" /></div>}
@@ -3021,6 +3102,7 @@ function MemberHome({ data, user, refresh }) {
     <div>
       <h2 style={{ color:C.text, fontSize:22, fontWeight:700 }}>Assalam u Alaikum, {user.name.split(" ")[0]}! 👋</h2>
       <p style={{ color:C.textMuted, fontSize:13, marginBottom:20 }}>{td}</p>
+      <MemberNotesBox user={user} />
 
       <ShiftJobCard user={user} />
 
@@ -3119,6 +3201,7 @@ function TeamLeadHome({ user, team, cgp, members, myData, refresh }) {
     <div>
       <h2 style={{ color:C.text, fontSize:22, fontWeight:700, marginBottom:4 }}>👑 Welcome, {user.name.split(" ")[0]}!</h2>
       <p style={{ color:C.textMuted, fontSize:13, marginBottom:20 }}>{td}</p>
+      <MemberNotesBox user={user} />
       <ShiftJobCard user={user} />
 
       <div style={{ maxWidth:520, margin:"0 auto 24px" }}>
@@ -3343,7 +3426,8 @@ function MemberReport({ data, user, refresh }) {
   )
 }
 
-function MemberGroupView({ group, groupMembers, groupMode, user, isLeader }) {
+function MemberGroupView({ group, groupMembers, groupMode, user, isLeader, accAccess }) {
+  const canEditAcc = groupMode === 'team' && (accAccess === 'own' || accAccess === 'team')
   const C = useC()
   if (!group) return <p style={{ color:C.textMuted, fontSize:14 }}>Aap kisi {groupMode==='cgp'?'CGP':'team'} mein nahi hain.</p>
   const emoji = groupMode==='cgp' ? '🚀' : (isLeader ? '👑' : '👥')
@@ -3372,7 +3456,8 @@ function MemberGroupView({ group, groupMembers, groupMode, user, isLeader }) {
       <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginBottom:6 }}>📊 {isLeader ? "All Team Accounts" : "Aapke Assigned Accounts"}</h3>
       {!isLeader && <p style={{ color:C.textMuted, fontSize:12, marginBottom:10 }}>💡 Sirf wo accounts dikh rahe hain jo Team Lead ne aapko assign kiye hain.</p>}
       {isLeader && <p style={{ color:C.textMuted, fontSize:12, marginBottom:10 }}>💡 Aap is team ke saare accounts dekh sakte hain.</p>}
-      <TikTokSheet teamId={group.id} canEdit={false} filterByUserId={isLeader ? null : user.id} userName={user.name} />
+      {canEditAcc && <p style={{ color:C.success, fontSize:12, marginBottom:10 }}>✏️ Your Team Lead gave you access to edit {accAccess === 'team' ? "all team accounts" : "your own accounts"}.</p>}
+      <TikTokSheet teamId={group.id} canEdit={canEditAcc} canRequest={false} filterByUserId={isLeader || accAccess === 'team' ? null : user.id} userName={user.name} viewerId={user.id} />
 
       <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginTop:28, marginBottom:10 }}>🔗 Links</h3>
       <TeamLinks teamId={group.id} canEdit={false} />
@@ -3382,6 +3467,290 @@ function MemberGroupView({ group, groupMembers, groupMode, user, isLeader }) {
           🔒 <strong>Gmail + Login Password</strong> vault sirf Team Lead aur Super Admin dekh sakte hain.
         </div>
       )}
+    </div>
+  )
+}
+
+// ============ NEW (Dec 2026): shared helpers ============
+const ACC_ACCESS = { none:"No (view only)", own:"His own accounts", team:"Whole team" }
+const daysWithUs = (m) => { if (!m.joined_at) return null; return Math.floor((new Date(today()) - new Date(m.joined_at)) / 864e5) + 1 }
+const stageOf = (m) => {
+  const d = daysWithUs(m)
+  if (d == null) return null
+  if (d < 1) return { key:"soon", label:`Joins ${m.joined_at}`, day:d }
+  if (d <= 14) return { key:"trial", label:`Trial · day ${d}/14`, day:d }
+  if (d <= 30) return { key:"training", label:`Training · day ${d}/30`, day:d }
+  return { key:"team", label:`Day ${d} with us`, day:d }
+}
+const isYoutube = (t) => /youtube/i.test(t?.name || "")
+const isFacebook = (t) => /facebook/i.test(t?.name || "")
+
+// ============ NEW: Team Lead sees his team's attendance + reports ============
+function TeamActivity({ team, teamMems }) {
+  const C = useC()
+  const [att, setAtt] = useState([])
+  const [reps, setReps] = useState([])
+  const [loading, setLoading] = useState(true)
+  const td = today()
+  const ids = teamMems.map(m => m.id)
+  const days = [...Array(7)].map((_, i) => { const d = new Date(td); d.setDate(d.getDate() - i); return d.toISOString().slice(0, 10) })
+  useEffect(() => {
+    if (!ids.length) { setLoading(false); return }
+    Promise.all([
+      supabase.from('attendance').select('*').in('member_id', ids).gte('date', days[6]),
+      supabase.from('reports').select('*').in('member_id', ids).gte('date', days[6]),
+    ]).then(([a, r]) => { setAtt(a.data || []); setReps(r.data || []); setLoading(false) })
+  }, [ids.join(',')])
+  if (loading) return <p style={{ color:C.textMuted, fontSize:13 }}>Loading...</p>
+  const cell = { padding:"8px 10px", borderBottom:`1px solid ${C.border}`, fontSize:12, textAlign:"center" }
+  return (
+    <div>
+      <h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:4 }}>🕐 {team.name} — Attendance & Reports</h2>
+      <p style={{ color:C.textMuted, fontSize:13, marginBottom:16 }}>Last 7 days of your team. ✓ on time · L late · — absent · 📋 report sent</p>
+      <div style={{ overflowX:"auto", border:`1px solid ${C.border}`, borderRadius:10, background:C.surface }}>
+        <table style={{ borderCollapse:"collapse", width:"100%", minWidth:640 }}>
+          <thead><tr style={{ background:C.bg }}>
+            <th style={{ ...cell, textAlign:"left", color:C.textMuted }}>Member</th>
+            {days.map(d => <th key={d} style={{ ...cell, color:C.textMuted }}>{d === td ? "Today" : d.slice(5)}</th>)}
+          </tr></thead>
+          <tbody>
+            {teamMems.map(m => (
+              <tr key={m.id}>
+                <td style={{ ...cell, textAlign:"left", color:C.text, fontWeight:600 }}>{m.name}{team.team_lead_id === m.id && " 👑"}</td>
+                {days.map(d => {
+                  const a = att.find(x => x.member_id === m.id && x.date === d)
+                  const r = reps.find(x => x.member_id === m.id && x.date === d)
+                  return <td key={d} style={cell}>
+                    <span style={{ color: a ? (a.status === "late" ? C.warning : C.success) : C.danger, fontWeight:700 }}>{a ? (a.status === "late" ? "L" : "✓") : "—"}</span>
+                    {a?.check_in && <div style={{ color:C.textMuted, fontSize:10 }}>{to12(a.check_in)}</div>}
+                    {r && <div title={r.notes || ""}>📋</div>}
+                  </td>
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h3 style={{ color:C.text, fontSize:15, fontWeight:600, margin:"24px 0 10px" }}>📋 Today's reports</h3>
+      {teamMems.map(m => { const r = reps.find(x => x.member_id === m.id && x.date === td); return (
+        <div key={m.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:8, padding:"10px 14px", marginBottom:6 }}>
+          <p style={{ color:C.text, fontSize:13, fontWeight:600 }}>{m.name}</p>
+          {r ? <p style={{ color:C.text, fontSize:12, whiteSpace:"pre-wrap" }}>{r.tasks_completed}{r.blockers ? `\nBlockers: ${r.blockers}` : ""}{r.notes ? `\nNotes: ${r.notes}` : ""}</p>
+             : <p style={{ color:C.danger, fontSize:12 }}>Not sent yet</p>}
+        </div>) })}
+    </div>
+  )
+}
+
+// ============ NEW: teams inside a CGP ============
+function CgpTeams({ cgpId, data, refresh }) {
+  const C = useC()
+  const [pick, setPick] = useState("")
+  const [openId, setOpenId] = useState(null)
+  const teams = data.teams.filter(t => (t.group_type || 'team') === 'team')
+  const inside = teams.filter(t => t.parent_id === cgpId)
+  const free = teams.filter(t => t.parent_id !== cgpId)
+  const setParent = async (teamId, parent) => {
+    const { error } = await supabase.from('teams').update({ parent_id: parent }).eq('id', teamId)
+    if (error) return alert("Save nahi hua: " + error.message)
+    setPick(""); refresh()
+  }
+  return (
+    <div style={{ marginTop:28 }}>
+      <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:12, flexWrap:"wrap" }}>
+        <h3 style={{ color:C.text, fontSize:15, fontWeight:600 }}>👥 Teams in this CGP ({inside.length})</h3>
+        <div style={{ marginLeft:"auto", display:"flex", gap:6 }}>
+          <select value={pick} onChange={e=>setPick(e.target.value)} style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"6px 10px", fontSize:12 }}>
+            <option value="">-- Pick a team --</option>
+            {free.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          <button onClick={()=>pick && setParent(pick, cgpId)} style={{ background:C.success, border:"none", color:"#fff", padding:"6px 14px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>+ Add team</button>
+        </div>
+      </div>
+      {inside.length === 0 && <p style={{ color:C.textMuted, fontSize:12 }}>No teams. Only add a team when this CGP needs one — members and accounts above work as before.</p>}
+      {inside.map(t => {
+        const lead = data.members.find(m => m.id === t.team_lead_id)
+        const people = data.members.filter(m => m.team_id === t.id || m.team_id_2 === t.id || m.team_id_3 === t.id).length
+        const accs = data.accounts.filter(a => a.team_id === t.id).length
+        return (
+          <div key={t.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:"10px 14px", marginBottom:6 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+              <div style={{ flex:1 }}>
+                <p style={{ color:C.text, fontSize:14, fontWeight:600 }}>{t.name}</p>
+                <p style={{ color:C.textMuted, fontSize:12 }}>👑 Team Leader: {lead?.name || "No Lead"} · 👤 {people} · 📊 {accs}</p>
+              </div>
+              <button onClick={()=>setOpenId(openId === t.id ? null : t.id)} style={{ background:C.primaryLight, border:"none", color:C.primary, padding:"6px 12px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>{openId === t.id ? "Hide accounts" : "Show accounts"}</button>
+              <button onClick={()=>confirm(`${t.name} ko is CGP se hatana hai? Team delete NAHI hogi.`) && setParent(t.id, null)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, padding:"6px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>Remove</button>
+            </div>
+            {openId === t.id && <div style={{ marginTop:12 }}><TikTokSheet teamId={t.id} canEdit={true} userName="Super Admin" viewerId="admin" /></div>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// ============ NEW: notes for a member (shown on his home until done) ============
+function MemberNotesBox({ user }) {
+  const C = useC()
+  const [notes, setNotes] = useState([])
+  const load = useCallback(async () => {
+    const { data } = await supabase.from('member_notes').select('*').eq('member_id', user.id).eq('done', false).or('is_private.is.null,is_private.eq.false').order('created_at')
+    setNotes(data || [])
+  }, [user.id])
+  useEffect(() => { load() }, [load])
+  if (!notes.length) return null
+  const done = async (n) => { await supabase.from('member_notes').update({ done:true, done_at:new Date().toISOString() }).eq('id', n.id); load() }
+  return (
+    <div style={{ background:C.warningLight, border:`1px solid ${C.warning}`, borderRadius:12, padding:16, marginBottom:20 }}>
+      <p style={{ color:C.warning, fontWeight:700, fontSize:14, marginBottom:8 }}>📌 Notes for you ({notes.length})</p>
+      {notes.map(n => (
+        <div key={n.id} style={{ background:C.surface, borderRadius:8, padding:"8px 12px", marginBottom:6, display:"flex", gap:10, alignItems:"center" }}>
+          <div style={{ flex:1 }}><p style={{ color:C.text, fontSize:13 }}>{n.text}</p><p style={{ color:C.textMuted, fontSize:11 }}>— {n.by_name || "Admin"}</p></div>
+          <button onClick={()=>done(n)} style={{ background:C.success, border:"none", color:"#fff", padding:"6px 12px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>✓ Done</button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ============ NEW: member profile (admin) — his accounts, rating, notes ============
+function MemberProfile({ member, data, onBack }) {
+  const C = useC()
+  const [accs, setAccs] = useState([])
+  const [ratings, setRatings] = useState([])
+  const [notes, setNotes] = useState([])
+  const [stars, setStars] = useState(0)
+  const [why, setWhy] = useState("")
+  const [noteText, setNoteText] = useState("")
+  const [isPrivate, setIsPrivate] = useState(false)
+  const load = useCallback(async () => {
+    const [a, r, n] = await Promise.all([
+      supabase.from('tiktok_accounts').select('*').eq('assigned_to', member.id),
+      supabase.from('member_ratings').select('*').eq('member_id', member.id).order('week', { ascending:false }),
+      supabase.from('member_notes').select('*').eq('member_id', member.id).order('created_at', { ascending:false }),
+    ])
+    setAccs(a.data || []); setRatings(r.data || []); setNotes(n.data || [])
+  }, [member.id])
+  useEffect(() => { load() }, [load])
+  const td = today()
+  const team = (id) => data.teams.find(t => t.id === id)
+  const sg = stageOf(member)
+  const saveRating = async () => {
+    if (!stars) return
+    await supabase.from('member_ratings').insert({ id:"r"+Date.now(), member_id:member.id, week:td, stars, note:why||null, by_name:"Admin" })
+    setStars(0); setWhy(""); load()
+  }
+  const addNote = async () => {
+    if (!noteText.trim()) return
+    await supabase.from('member_notes').insert({ id:"n"+Date.now(), member_id:member.id, text:noteText.trim(), by_name:"Admin", is_private:isPrivate, done:false })
+    setNoteText(""); load()
+  }
+  const toggleDone = async (n) => { await supabase.from('member_notes').update({ done:!n.done, done_at:n.done ? null : new Date().toISOString() }).eq('id', n.id); load() }
+  const box = { background:C.surface, border:`1px solid ${C.border}`, borderRadius:12, padding:18, marginBottom:16 }
+  const pill = (txt, bg, fg) => <span style={{ background:bg, color:fg, fontSize:11, padding:"3px 9px", borderRadius:10, fontWeight:600, marginRight:6 }}>{txt}</span>
+  return (
+    <div>
+      <button onClick={onBack} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"6px 14px", borderRadius:8, fontSize:12, cursor:"pointer", marginBottom:16 }}>← Back to Members</button>
+      <div style={{ ...box, display:"flex", alignItems:"center", gap:14 }}>
+        <div style={{ width:52, height:52, borderRadius:"50%", background:getColor(member.id), display:"flex", alignItems:"center", justifyContent:"center", fontSize:17, color:"#fff", fontWeight:600 }}>{member.avatar}</div>
+        <div style={{ flex:1 }}>
+          <h2 style={{ color:C.text, fontSize:20, fontWeight:700 }}>{member.name}</h2>
+          <div style={{ marginTop:6 }}>
+            {member.is_team_lead && pill("👑 TEAM LEADER", C.warningLight, C.warning)}
+            {member.level && pill(member.level, C.primaryLight, C.primary)}
+            {sg && pill(sg.label, sg.key === "team" ? C.successLight : C.warningLight, sg.key === "team" ? C.success : C.warning)}
+            {pill(member.role, C.bg, C.textMuted)}
+          </div>
+          <p style={{ color:C.textMuted, fontSize:12, marginTop:6 }}>🕐 {to12(member.checkin_time)} → {to12(member.end_time||"18:00")}{member.shift_confirmed === false ? " · shift not confirmed" : ""}{(member.main_target || member.backup_target) ? ` · target ${member.main_target||0} main + ${member.backup_target||0} backup` : ""}</p>
+        </div>
+      </div>
+
+      <div style={box}>
+        <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginBottom:10 }}>📊 All his accounts ({accs.length})</h3>
+        {accs.length === 0 ? <p style={{ color:C.textMuted, fontSize:12 }}>No accounts assigned to him.</p> : (
+          <div style={{ overflowX:"auto" }}><table style={{ borderCollapse:"collapse", width:"100%", fontSize:13, minWidth:520 }}>
+            <thead><tr style={{ background:C.bg }}>{["Account","From","Category","Niche","Today"].map(h => <th key={h} style={{ padding:"8px 10px", textAlign:"left", color:C.textMuted, fontWeight:600, borderBottom:`1px solid ${C.border}` }}>{h}</th>)}</tr></thead>
+            <tbody>{accs.map(a => { const t = team(a.team_id); const done = a.status === 'done' && a.status_date === td; return (
+              <tr key={a.id}>
+                <td style={{ padding:"8px 10px", borderBottom:`1px solid ${C.border}`, color:C.text, fontWeight:500 }}>{a.account_name}</td>
+                <td style={{ padding:"8px 10px", borderBottom:`1px solid ${C.border}`, color:C.textMuted }}>{t ? `${t.group_type === 'cgp' ? "🚀" : "👥"} ${t.name}` : "—"}</td>
+                <td style={{ padding:"8px 10px", borderBottom:`1px solid ${C.border}` }}>{a.category || "—"}</td>
+                <td style={{ padding:"8px 10px", borderBottom:`1px solid ${C.border}` }}>{a.niche || "—"}</td>
+                <td style={{ padding:"8px 10px", borderBottom:`1px solid ${C.border}`, color: done ? C.success : C.danger, fontWeight:600 }}>{done ? "✓ Done" : "Not Yet"}</td>
+              </tr>) })}</tbody>
+          </table></div>
+        )}
+      </div>
+
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))", gap:16 }}>
+        <div style={box}>
+          <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginBottom:4 }}>⭐ Weekly rating</h3>
+          <p style={{ color:C.textMuted, fontSize:12, marginBottom:8 }}>1 to 5 stars, with a short reason.</p>
+          <div>{[1,2,3,4,5].map(n => <button key={n} onClick={()=>setStars(n)} aria-label={`${n} stars`} style={{ background:"transparent", border:"none", fontSize:28, cursor:"pointer", color: n <= stars ? "#f59e0b" : C.border, padding:"0 2px" }}>★</button>)}</div>
+          <input value={why} onChange={e=>setWhy(e.target.value)} placeholder="Why? (optional)" style={{ width:"100%", border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", margin:"8px 0" }} />
+          <button onClick={saveRating} disabled={!stars} style={{ background:stars ? C.primary : C.border, border:"none", color:"#fff", padding:"8px 18px", borderRadius:6, fontSize:13, cursor:"pointer", fontWeight:600 }}>Save rating</button>
+          {ratings.map(r => <p key={r.id} style={{ color:C.text, fontSize:12, marginTop:10, borderTop:`1px solid ${C.border}`, paddingTop:8 }}><span style={{ color:"#f59e0b" }}>{"★".repeat(r.stars)}</span> <span style={{ color:C.textMuted }}>{r.week}</span>{r.note && <><br/>{r.note}</>}</p>)}
+        </div>
+        <div style={box}>
+          <h3 style={{ color:C.text, fontSize:15, fontWeight:600, marginBottom:4 }}>📌 Notes</h3>
+          <p style={{ color:C.textMuted, fontSize:12, marginBottom:8 }}>A note shows on his home until he marks it done. Tick "private" for a note only admin sees.</p>
+          <textarea value={noteText} onChange={e=>setNoteText(e.target.value)} placeholder="What must he correct?" style={{ width:"100%", minHeight:60, border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
+          <label style={{ display:"flex", alignItems:"center", gap:6, fontSize:12, color:C.textMuted, margin:"6px 0" }}><input type="checkbox" checked={isPrivate} onChange={e=>setIsPrivate(e.target.checked)} /> Private (only admin)</label>
+          <button onClick={addNote} style={{ background:C.success, border:"none", color:"#fff", padding:"8px 18px", borderRadius:6, fontSize:13, cursor:"pointer", fontWeight:600 }}>Add note</button>
+          {notes.map(n => (
+            <div key={n.id} style={{ display:"flex", gap:8, alignItems:"flex-start", marginTop:10, borderTop:`1px solid ${C.border}`, paddingTop:8, opacity:n.done ? 0.55 : 1 }}>
+              <p style={{ flex:1, color:C.text, fontSize:12 }}>{n.is_private && "🔒 "}{n.text}<br/><span style={{ color:C.textMuted }}>{new Date(n.created_at).toLocaleDateString('en-GB')}{n.done ? " · done" : ""}</span></p>
+              {!n.is_private && <button onClick={()=>toggleDone(n)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.textMuted, padding:"3px 8px", borderRadius:6, fontSize:11, cursor:"pointer" }}>{n.done ? "Reopen" : "Mark done"}</button>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ============ NEW: Newcomers board (first 30 days, from the joining date) ============
+function NewcomersBoard({ data, refresh }) {
+  const C = useC()
+  const withDate = data.members.filter(m => m.joined_at)
+  const lanes = [
+    ["Trial · day 1–14", C.warning, withDate.filter(m => { const s = stageOf(m); return s && (s.key === "trial" || s.key === "soon") })],
+    ["Training · day 15–30", C.primary, withDate.filter(m => stageOf(m)?.key === "training")],
+    ["Joined team · last 15 days", C.success, withDate.filter(m => { const d = daysWithUs(m); return d > 30 && d <= 45 })],
+  ]
+  const decide = async (m, passed) => {
+    if (!passed && !confirm(`${m.name} ka trial end karna hai? (Member delete NAHI hoga)`)) return
+    await supabase.from('members').update({ trial_passed: passed }).eq('id', m.id)
+    refresh()
+  }
+  return (
+    <div>
+      <h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:4 }}>🌱 Newcomers</h2>
+      <p style={{ color:C.textMuted, fontSize:13, marginBottom:16 }}>Every member in his first 30 days, from his joining date. Day 31: he joins his team by himself. Set the joining date in Members → Edit.</p>
+      {withDate.length === 0 && <div style={{ background:C.warningLight, border:`1px solid ${C.warning}`, color:C.warning, borderRadius:10, padding:"10px 14px", fontSize:13, marginBottom:16 }}>No member has a joining date yet. Add it in Members → Edit → "Joining date".</div>}
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(250px,1fr))", gap:12 }}>
+        {lanes.map(([label, color, list]) => (
+          <div key={label} style={{ background:C.bg, border:`1px solid ${C.border}`, borderRadius:12, padding:10, minHeight:200 }}>
+            <p style={{ color:C.text, fontSize:12, fontWeight:700, textTransform:"uppercase", padding:"4px 4px 10px", display:"flex", alignItems:"center", gap:8 }}><span style={{ width:10, height:10, borderRadius:3, background:color }} />{label}<span style={{ marginLeft:"auto", color:C.textMuted }}>{list.length}</span></p>
+            {list.map(m => { const s = stageOf(m); const d = Math.max(0, s.day); return (
+              <div key={m.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:12, marginBottom:8 }}>
+                <p style={{ color:C.text, fontSize:13, fontWeight:600 }}>{m.name}</p>
+                <p style={{ color:C.textMuted, fontSize:11 }}>{m.role} · {s.label}</p>
+                <div style={{ height:6, background:C.border, borderRadius:6, marginTop:8, overflow:"hidden" }}><div style={{ width:`${Math.min(100, d / 30 * 100)}%`, height:"100%", background:color }} /></div>
+                {s.key === "trial" || s.key === "soon" ? (
+                  m.trial_passed == null ? (
+                    <div style={{ display:"flex", gap:6, marginTop:10 }}>
+                      <button onClick={()=>decide(m, true)} style={{ background:C.success, border:"none", color:"#fff", padding:"5px 12px", borderRadius:6, fontSize:12, cursor:"pointer", fontWeight:600 }}>Pass trial</button>
+                      <button onClick={()=>decide(m, false)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, padding:"5px 12px", borderRadius:6, fontSize:12, cursor:"pointer" }}>End trial</button>
+                    </div>
+                  ) : <p style={{ color: m.trial_passed ? C.success : C.danger, fontSize:12, fontWeight:600, marginTop:8 }}>{m.trial_passed ? "✓ Trial passed" : "Trial ended"}</p>
+                ) : <p style={{ color:C.textMuted, fontSize:12, marginTop:8 }}>{s.key === "training" ? `${30 - s.day} days to join` : "Full member"}</p>}
+              </div>) })}
+            {list.length === 0 && <p style={{ color:C.textMuted, fontSize:12, padding:8 }}>Nobody here.</p>}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
