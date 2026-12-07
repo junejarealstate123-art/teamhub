@@ -4,6 +4,9 @@ import { supabase } from './supabase'
 // ============ TIMEZONE: PAKISTAN (Asia/Karachi) LOCKED ============
 const TZ = 'Asia/Karachi'
 
+// Member fields the site may read (the password is never sent to the browser)
+const MCOLS = 'id,name,email,role,checkin_time,avatar,is_admin,created_at,team_id,is_team_lead,cgp_id,end_time,grace_minutes,job_description,is_manager,cgp_id_2,cgp_id_3,phone,team_id_2,team_id_3,auth_id'
+
 const today = () => {
   // Get date in Pakistan timezone as YYYY-MM-DD
   const d = new Date()
@@ -138,41 +141,14 @@ export default function App() {
   const [loginForm, setLoginForm] = useState({ email: "", password: "" })
   const [loginError, setLoginError] = useState("")
 
-  useEffect(() => {
-    const stored = localStorage.getItem("teamhub-user")
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored)
-        // Verify user still exists in DB with same id
-        supabase.from('members').select('id, password').eq('id', parsed.id).maybeSingle()
-          .then(({ data }) => {
-            if (data) {
-              setUser(parsed)
-            } else {
-              // User not found — clear session
-              localStorage.removeItem("teamhub-user")
-            }
-            setLoading(false)
-          })
-      } catch {
-        localStorage.removeItem("teamhub-user")
-        setLoading(false)
-      }
-    } else {
-      setLoading(false)
-    }
-  }, [])
-
-  const handleLogin = async () => {
-    setLoginError("")
-    const email = loginForm.email.trim().toLowerCase()
-    const { data, error } = await supabase.from('members').select('*').eq('email', email).eq('password', loginForm.password).maybeSingle()
-    if (error) { setLoginError("Connection error: " + error.message); return }
-    if (!data) { setLoginError("Email ya password galat hai!"); return }
+  // Build the user from the database (never from the browser's memory, so nobody can make himself admin)
+  const loadUser = async (authId) => {
+    const { data } = await supabase.from('members').select(MCOLS).eq('auth_id', authId).maybeSingle()
+    if (!data) return null
     // Check if user is lead of ANY group (team OR cgp)
     const { data: leadOf } = await supabase.from('teams').select('id').eq('team_lead_id', data.id)
     const isAnyLead = (leadOf || []).length > 0
-    const userData = {
+    return {
       id: data.id, name: data.name, email: data.email, role: data.role,
       checkinTime: data.checkin_time,
       endTime: data.end_time || "18:00",
@@ -188,11 +164,32 @@ export default function App() {
       teamIds: [data.team_id, data.team_id_2, data.team_id_3].filter(Boolean),
       leadOfIds: (leadOf || []).map(x => x.id)
     }
-    localStorage.setItem("teamhub-user", JSON.stringify(userData))
-    setUser(userData)
   }
 
-  const onLogout = () => { localStorage.removeItem("teamhub-user"); setUser(null) }
+  useEffect(() => {
+    localStorage.removeItem("teamhub-user") // old login style, no longer used
+    supabase.auth.getSession().then(async ({ data }) => {
+      const u = data.session ? await loadUser(data.session.user.id) : null
+      if (data.session && !u) await supabase.auth.signOut()
+      setUser(u)
+      setLoading(false)
+    })
+  }, [])
+
+  const handleLogin = async () => {
+    setLoginError("")
+    const login = loginForm.email.trim().toLowerCase()
+    const { data: address, error: e1 } = await supabase.rpc('th_login_address', { p_login: login })
+    if (e1) { setLoginError("Connection error: " + e1.message); return }
+    if (!address) { setLoginError("Email ya password galat hai!"); return }
+    const { data: auth, error } = await supabase.auth.signInWithPassword({ email: address, password: loginForm.password })
+    if (error) { setLoginError(/invalid/i.test(error.message) ? "Email ya password galat hai!" : "Connection error: " + error.message); return }
+    const u = await loadUser(auth.user.id)
+    if (!u) { await supabase.auth.signOut(); setLoginError("Member not found"); return }
+    setUser(u)
+  }
+
+  const onLogout = async () => { await supabase.auth.signOut(); setUser(null) }
 
   if (loading) return <ThemeProvider><Loader /></ThemeProvider>
   if (!user) return <ThemeProvider><LoginScreen form={loginForm} setForm={setLoginForm} onLogin={handleLogin} error={loginError} /></ThemeProvider>
@@ -265,7 +262,7 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName }) {
     const [{ data:accs }, { data:cats }, { data:allMembers }, { data:teams }, { data:coms }] = await Promise.all([
       supabase.from('tiktok_accounts').select('*').eq('team_id', teamId).order('sort_order', { nullsFirst:false }).order('created_at'),
       supabase.from('account_categories').select('*').order('created_at'),
-      supabase.from('members').select('*').eq('is_admin', false),
+      supabase.from('members').select(MCOLS).eq('is_admin', false),
       supabase.from('teams').select('id, name, group_type'),
       supabase.from('account_comments').select('*').order('created_at'),
     ])
@@ -808,7 +805,7 @@ function MemberFormFields({ form, setForm, showTeam=false, showCgp=false, teamGr
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:10 }}>
         <input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="Full Name *" style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
         <input value={form.email} onChange={e=>setForm(f=>({...f,email:e.target.value}))} placeholder="Email *" style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
-        <input value={form.password} onChange={e=>setForm(f=>({...f,password:e.target.value}))} placeholder="Password (optional)" style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
+        <input value={form.password} onChange={e=>setForm(f=>({...f,password:e.target.value}))} placeholder={form.editing ? "New password (empty = keep old)" : "Password (optional)"} style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
         <input value={form.role} onChange={e=>setForm(f=>({...f,role:e.target.value}))} placeholder="Role *" style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box" }} />
         <input value={form.phone||""} onChange={e=>setForm(f=>({...f,phone:e.target.value}))} placeholder="📱 WhatsApp # (with country code, e.g. 923001234567)" style={{ border:`1px solid ${C.border}`, borderRadius:6, padding:"8px 10px", fontSize:13, boxSizing:"border-box", gridColumn:"1/-1" }} />
       </div>
@@ -1082,7 +1079,7 @@ function GroupMembersManage({ groupId, groupMode, allMembers, refresh, canManage
     const id = "m"+Date.now()
     const avatar = newForm.name.split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase()
     const insertData = {
-      id, name:newForm.name, email:newForm.email.toLowerCase(), password,
+      id, name:newForm.name, email:newForm.email.toLowerCase(),
       role:newForm.role, checkin_time:newForm.checkin_time,
       end_time:newForm.end_time, grace_minutes:newForm.grace_minutes,
       job_description:newForm.job_description||null,
@@ -1093,6 +1090,8 @@ function GroupMembersManage({ groupId, groupMode, allMembers, refresh, canManage
     const { error } = await supabase.from('members').insert(insertData)
     if (error) return alert("Error: " + error.message)
     await supabase.from('member_stats').insert({ member_id:id, late_count:0, strikes:0 })
+    const { error: loginErr } = await supabase.rpc('th_set_login', { p_member:id, p_password:password })
+    if (loginErr) alert("Member saved, but his login was not made: " + loginErr.message)
     setCredShow({ email:newForm.email, password, name:newForm.name })
     setNewForm(emptyMemberForm())
     setAddMode(null)
@@ -1511,7 +1510,7 @@ function ManagerDashboard({ user, onLogout }) {
 
   const refresh = useCallback(async () => {
     const [{ data:members }, { data:tasks }, { data:att }, { data:reps }, { data:stats }, { data:reportComments }, { data:teams }, { data:accounts }] = await Promise.all([
-      supabase.from('members').select('*').eq('is_admin', false).order('created_at'),
+      supabase.from('members').select(MCOLS).eq('is_admin', false).order('created_at'),
       supabase.from('tasks').select('*').order('created_at'),
       supabase.from('attendance').select('*'),
       supabase.from('reports').select('*'),
@@ -1628,7 +1627,7 @@ function AdminDashboard({ user, onLogout }) {
 
   const refresh = useCallback(async () => {
     const [{ data:members }, { data:tasks }, { data:att }, { data:reps }, { data:stats }, { data:reportComments }, { data:teams }, { data:accounts }] = await Promise.all([
-      supabase.from('members').select('*').eq('is_admin', false).order('created_at'),
+      supabase.from('members').select(MCOLS).eq('is_admin', false).order('created_at'),
       supabase.from('tasks').select('*').order('created_at'),
       supabase.from('attendance').select('*'),
       supabase.from('reports').select('*'),
@@ -2449,7 +2448,7 @@ function AdminMembers({ data, refresh }) {
     const id = "m"+Date.now()
     const avatar = form.name.split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase()
     const { error } = await supabase.from('members').insert({
-      id, name:form.name, email:form.email.toLowerCase(), password,
+      id, name:form.name, email:form.email.toLowerCase(),
       role:form.role, phone:form.phone||null, checkin_time:form.checkin_time,
       end_time:form.end_time, grace_minutes:form.grace_minutes,
       job_description:form.job_description||null,
@@ -2458,6 +2457,8 @@ function AdminMembers({ data, refresh }) {
     })
     if (error) return alert("Error: " + error.message)
     await supabase.from('member_stats').insert({ member_id:id, late_count:0, strikes:0 })
+    const { error: loginErr } = await supabase.rpc('th_set_login', { p_member:id, p_password:password })
+    if (loginErr) alert("Member saved, but his login was not made: " + loginErr.message)
     setCredShow({ email:form.email, password, name:form.name })
     setForm(emptyMemberForm())
     setAdding(false)
@@ -2468,13 +2469,18 @@ function AdminMembers({ data, refresh }) {
     if (!editForm.name||!editForm.email||!editForm.role) return alert("Sab zaroori!")
     const avatar = editForm.name.split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase()
     await supabase.from('members').update({
-      name:editForm.name, email:editForm.email.toLowerCase(), password:editForm.password,
+      name:editForm.name, email:editForm.email.toLowerCase(),
       role:editForm.role, phone:editForm.phone||null, checkin_time:editForm.checkin_time,
       end_time:editForm.end_time, grace_minutes:editForm.grace_minutes,
       job_description:editForm.job_description||null,
       avatar, team_id:editForm.team_id||null, team_id_2:editForm.team_id_2||null, team_id_3:editForm.team_id_3||null, cgp_id:editForm.cgp_id||null, cgp_id_2:editForm.cgp_id_2||null, cgp_id_3:editForm.cgp_id_3||null,
       is_manager: !!editForm.is_manager
     }).eq('id', editId)
+    if ((editForm.password || "").trim()) {
+      const { error: loginErr } = await supabase.rpc('th_set_login', { p_member:editId, p_password:editForm.password.trim() })
+      if (loginErr) alert("Saved, but the password was not changed: " + loginErr.message)
+      else alert("New password saved for " + editForm.name)
+    }
     setEditId(null); setEditForm(null)
     refresh()
   }
@@ -2532,7 +2538,7 @@ function AdminMembers({ data, refresh }) {
               </p>
               {m.job_description && <p style={{ color:C.primary, fontSize:11, marginTop:2 }}>💼 {m.job_description}</p>}
             </div>
-            <button onClick={()=>{setEditId(m.id); setEditForm({name:m.name, email:m.email, password:m.password, role:m.role, phone:m.phone||"", checkin_time:m.checkin_time, end_time:m.end_time||"18:00", grace_minutes:m.grace_minutes??15, job_description:m.job_description||"", team_id:m.team_id||"", team_id_2:m.team_id_2||"", team_id_3:m.team_id_3||"", cgp_id:m.cgp_id||"", cgp_id_2:m.cgp_id_2||"", cgp_id_3:m.cgp_id_3||"", is_manager:!!m.is_manager})}} style={{ background:C.primaryLight, border:"none", color:C.primary, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer", fontWeight:600 }}>Edit</button>
+            <button onClick={()=>{setEditId(m.id); setEditForm({name:m.name, email:m.email, password:"", editing:true, role:m.role, phone:m.phone||"", checkin_time:m.checkin_time, end_time:m.end_time||"18:00", grace_minutes:m.grace_minutes??15, job_description:m.job_description||"", team_id:m.team_id||"", team_id_2:m.team_id_2||"", team_id_3:m.team_id_3||"", cgp_id:m.cgp_id||"", cgp_id_2:m.cgp_id_2||"", cgp_id_3:m.cgp_id_3||"", is_manager:!!m.is_manager})}} style={{ background:C.primaryLight, border:"none", color:C.primary, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer", fontWeight:600 }}>Edit</button>
             <button onClick={()=>deleteMember(m.id)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.danger, fontSize:12, padding:"7px 14px", borderRadius:6, cursor:"pointer" }}>✕</button>
           </div>
         ))}
@@ -2740,7 +2746,7 @@ function TeamLeadDashboard({ user, onLogout }) {
     const [teamsRes, cgpRes, { data:allMems }, { data:tasks }, { data:att }, { data:reps }, { data:stats }, { data:rc }, leadOfRes] = await Promise.all([
       teamIds.length ? supabase.from('teams').select('*').in('id', teamIds) : Promise.resolve({data:[]}),
       cgpIds.length ? supabase.from('teams').select('*').in('id', cgpIds) : Promise.resolve({data:[]}),
-      supabase.from('members').select('*').eq('is_admin', false).order('created_at'),
+      supabase.from('members').select(MCOLS).eq('is_admin', false).order('created_at'),
       supabase.from('tasks').select('*').eq('assigned_to', user.id).order('created_at'),
       supabase.from('attendance').select('*').eq('member_id', user.id),
       supabase.from('reports').select('*').eq('member_id', user.id),
@@ -2890,9 +2896,9 @@ function MemberDashboard({ user, onLogout }) {
       supabase.from('member_stats').select('*').eq('member_id', user.id).maybeSingle(),
       supabase.from('report_comments').select('*').eq('report_member_id', user.id).order('created_at'),
       teamIds.length ? supabase.from('teams').select('*').in('id', teamIds) : Promise.resolve({data:[]}),
-      teamIds.length ? supabase.from('members').select('*').eq('is_admin', false) : Promise.resolve({data:[]}),
+      teamIds.length ? supabase.from('members').select(MCOLS).eq('is_admin', false) : Promise.resolve({data:[]}),
       cgpIds.length ? supabase.from('teams').select('*').in('id', cgpIds) : Promise.resolve({data:[]}),
-      cgpIds.length ? supabase.from('members').select('*').or(cgpIds.map(id=>`cgp_id.eq.${id},cgp_id_2.eq.${id},cgp_id_3.eq.${id}`).join(',')) : Promise.resolve({data:[]}),
+      cgpIds.length ? supabase.from('members').select(MCOLS).or(cgpIds.map(id=>`cgp_id.eq.${id},cgp_id_2.eq.${id},cgp_id_3.eq.${id}`).join(',')) : Promise.resolve({data:[]}),
       supabase.from('teams').select('id').eq('team_lead_id', user.id),
     ])
     const attMap = {}; (att||[]).forEach(a=>{ attMap[a.date]={checkIn:a.check_in,checkOut:a.check_out,status:a.status} })
