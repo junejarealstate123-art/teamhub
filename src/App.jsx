@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, createContext, useContext, cloneElement } from 'react'
 import { supabase } from './supabase'
+import { DocsPage, TrainingPath, TrainingEditor, useExtras, useAllProgress } from './Extras.jsx'
 
 // ============ TIMEZONE: PAKISTAN (Asia/Karachi) LOCKED ============
 const TZ = 'Asia/Karachi'
@@ -54,7 +55,7 @@ const darkC = {
   sidebar:"#16162a", sidebarBorder:"#2a2a4a", sidebarHover:"#22223a",
 }
 const ThemeCtx = createContext()
-const useC = () => useContext(ThemeCtx).C
+export const useC = () => useContext(ThemeCtx).C
 const useTheme = () => useContext(ThemeCtx)
 // fallback C for module-level (login screen etc)
 const C = lightC
@@ -1566,6 +1567,7 @@ function GroupsSection({ data, refresh, groupType, sectionLabel }) {
 function ManagerDashboard({ user, onLogout }) {
   const C = useC()
   const [tab, setTab] = useState("members")
+  const ex = useExtras(user)
   const [data, setData] = useState({ members:[], tasks:[], attendance:{}, reports:{}, stats:{}, reportComments:{}, teams:[], accounts:[] })
   const [loading, setLoading] = useState(true)
 
@@ -1597,6 +1599,8 @@ function ManagerDashboard({ user, onLogout }) {
     { id:"reports", label:"Reports", icon:"📋" },
     { id:"analytics", label:"Analytics", icon:"📈" },
     { id:"leaderboard", label:"Leaderboard", icon:"🏆" },
+    { id:"newcomers", label:"Newcomers", icon:"🌱" },
+    ...(ex.docsTab ? [{ id:"docs", label:"Docs", icon:"📄" }] : []),
   ]
 
   if (loading) return <ThemeProvider><Loader /></ThemeProvider>
@@ -1610,6 +1614,8 @@ function ManagerDashboard({ user, onLogout }) {
         {tab==="reports" && <AdminReports data={data} user={user} refresh={refresh} />}
         {tab==="analytics" && <AnalyticsDashboard data={data} />}
         {tab==="leaderboard" && <LeaderboardView data={data} />}
+        {tab==="newcomers" && <NewcomersBoard data={data} refresh={refresh} user={user} />}
+        {tab==="docs" && <DocsPage user={user} section="docs" />}
       </div>
     </SidebarLayout>
   )
@@ -1713,6 +1719,7 @@ function AdminDashboard({ user, onLogout }) {
     { id:"leaderboard", label:"Leaderboard", icon:"🏆" },
     { section:"Manage" },
     { id:"mastersheet", label:"Master Sheet", icon:"📋" },
+    { id:"docs", label:"Docs", icon:"📄" },
     { id:"teams", label:"Teams", icon:"👥" },
     { id:"cgp", label:"CGP", icon:"🚀" },
     { id:"members", label:"Members", icon:"👤" },
@@ -1735,10 +1742,11 @@ function AdminDashboard({ user, onLogout }) {
         {tab==="analytics" && <AnalyticsDashboard data={data} />}
         {tab==="leaderboard" && <LeaderboardView data={data} />}
         {tab==="mastersheet" && <MasterSheet currentUser={user} />}
+        {tab==="docs" && <DocsPage user={user} section="docs" />}
         {tab==="teams" && <GroupsSection data={data} refresh={refresh} groupType="team" sectionLabel="Teams" />}
         {tab==="cgp" && <GroupsSection data={data} refresh={refresh} groupType="cgp" sectionLabel="CGP" />}
         {tab==="members" && <AdminMembers data={data} refresh={refresh} />}
-        {tab==="newcomers" && <NewcomersBoard data={data} refresh={refresh} />}
+        {tab==="newcomers" && <NewcomersBoard data={data} refresh={refresh} user={user} />}
         {tab==="tasks" && <AdminTasks data={data} refresh={refresh} />}
         {tab==="attendance" && <AdminAttendance data={data} refresh={refresh} />}
         {tab==="reports" && <AdminReports data={data} user={user} refresh={refresh} />}
@@ -2804,6 +2812,7 @@ function ShiftJobCard({ user }) {
 function TeamLeadDashboard({ user, onLogout }) {
   const C = useC()
   const [tab, setTab] = useState("home")
+  const ex = useExtras(user)
   const [allTeams, setAllTeams] = useState([]) // all teams user belongs to with role info
   const [cgp, setCgp] = useState(null)
   const [members, setMembers] = useState([])
@@ -2887,6 +2896,9 @@ function TeamLeadDashboard({ user, onLogout }) {
   tabs.push({ id:"mastersheet", label:"Master Sheet", icon:"📋" })
   tabs.push({ id:"tasks", label:"My Tasks", icon:"✅" })
   tabs.push({ id:"report", label:"Report", icon:"📋" })
+  if (ex.trainingTab) tabs.push({ id:"mytraining", label:"My Training", icon:"🎓" })
+  if (ex.docsTab) tabs.push({ id:"docs", label:"Docs", icon:"📄" })
+  tabs.push({ id:"trainingdocs", label:"Training docs", icon:"🌱" })
   tabs.push({ section:"Ideas" })
   tabs.push({ id:"niche", label:"Niche Ideas", icon:"💡" })
   tabs.push({ id:"voiceover", label:"Voiceover Ideas", icon:"🎙️" })
@@ -2948,6 +2960,9 @@ function TeamLeadDashboard({ user, onLogout }) {
         {tab==="voiceover" && <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:16 }}>🎙️ Voiceover Ideas</h2><IdeasBoard user={user} table="voiceover_ideas" title="Voiceover Ideas Board" emoji="🎙️" /></div>}
         {tab==="tasks" && <MemberTasks data={myData} refresh={refresh} />}
         {tab==="report" && <MemberReport data={myData} user={user} refresh={refresh} />}
+        {tab==="mytraining" && <TrainingPath user={user} />}
+        {tab==="docs" && <DocsPage user={user} section="docs" />}
+        {tab==="trainingdocs" && <DocsPage user={user} section="training" />}
       </div>
     </SidebarLayout>
   )
@@ -2957,6 +2972,8 @@ function TeamLeadDashboard({ user, onLogout }) {
 function MemberDashboard({ user, onLogout }) {
   const C = useC()
   const [tab, setTab] = useState("home")
+  const ex = useExtras(user)
+  useEffect(() => { if (ex.trainingTab) setTab(t => t === "home" ? "mytraining" : t) }, [ex.trainingTab])
   const [data, setData] = useState({ tasks:[], attendance:{}, reports:{}, stats:{lateCount:0,strikes:0}, reportComments:{}, team:null, teamMembers:[], cgp:null, cgpMembers:[] })
   const [loading, setLoading] = useState(true)
 
@@ -3033,6 +3050,8 @@ function MemberDashboard({ user, onLogout }) {
     { id:"tasks", label:"My Tasks", icon:"✅" },
     { id:"report", label:"Daily Report", icon:"📋" },
   ]
+  if (ex.trainingTab) tabs.splice(1, 0, { id:"mytraining", label:"My Training", icon:"🎓" })
+  if (ex.docsTab) tabs.push({ id:"docs", label:"Docs", icon:"📄" })
   if (myTeams.length > 0) tabs.push({ section:"My Teams" })
   myTeams.forEach((t, i) => tabs.push({ id:"team_"+i, label: t.name, icon: t.isLeadHere ? "👑" : "👥" }))
   if (cgps.length > 0) tabs.push({ section:"My CGPs" })
@@ -3048,6 +3067,8 @@ function MemberDashboard({ user, onLogout }) {
         {tab==="mastersheet" && <MasterSheet currentUser={user} />}
         {tab==="tasks" && <MemberTasks data={data} refresh={refresh} />}
         {tab==="report" && <MemberReport data={data} user={user} refresh={refresh} />}
+        {tab==="mytraining" && <TrainingPath user={user} />}
+        {tab==="docs" && <DocsPage user={user} section="docs" />}
         {myTeams.map((t, i) => tab==="team_"+i && (
           <MemberGroupView key={t.id} group={t} groupMembers={t.members||[]} groupMode="team" user={user} isLeader={t.isLeadHere} accAccess={data.accAccess} />
         ))}
@@ -3711,8 +3732,16 @@ function MemberProfile({ member, data, onBack }) {
 }
 
 // ============ NEW: Newcomers board (first 30 days, from the joining date) ============
-function NewcomersBoard({ data, refresh }) {
+function NewcomersBoard({ data, refresh, user }) {
   const C = useC()
+  const [view, setView] = useState("board"), [openM, setOpenM] = useState(null)
+  const prog = useAllProgress()
+  const pctOf = (m) => prog.steps ? Math.round(((prog.done[String(m.id)] || 0) / prog.steps) * 100) : null
+  const tabBtn = (id, label) => <button key={id} onClick={() => { setView(id); setOpenM(null) }} style={{ background:"transparent", border:"none", borderBottom:`2px solid ${view===id ? C.primary : "transparent"}`, color: view===id ? C.primary : C.textMuted, padding:"8px 4px", marginRight:18, fontSize:13, fontWeight:600, cursor:"pointer" }}>{label}</button>
+  const head = <div style={{ borderBottom:`1px solid ${C.border}`, marginBottom:16 }}>{tabBtn("board", "Board")}{tabBtn("track", "Training track · edit")}{tabBtn("docs", "Training documents")}</div>
+  if (openM) return <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:12 }}>🌱 Newcomers</h2>{head}<TrainingPath user={user || {}} member={openM} onBack={() => setOpenM(null)} /></div>
+  if (view === "track") return <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:12 }}>🌱 Newcomers</h2>{head}<TrainingEditor /></div>
+  if (view === "docs") return <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:12 }}>🌱 Newcomers</h2>{head}<DocsPage user={user || {}} section="training" /></div>
   const withDate = data.members.filter(m => m.joined_at)
   const lanes = [
     ["Trial · day 1–14", C.warning, withDate.filter(m => { const s = stageOf(m); return s && (s.key === "trial" || s.key === "soon") })],
@@ -3727,6 +3756,7 @@ function NewcomersBoard({ data, refresh }) {
   return (
     <div>
       <h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:4 }}>🌱 Newcomers</h2>
+      {head}
       <p style={{ color:C.textMuted, fontSize:13, marginBottom:16 }}>Every member in his first 30 days, from his joining date. Day 31: he joins his team by himself. Set the joining date in Members → Edit.</p>
       {withDate.length === 0 && <div style={{ background:C.warningLight, border:`1px solid ${C.warning}`, color:C.warning, borderRadius:10, padding:"10px 14px", fontSize:13, marginBottom:16 }}>No member has a joining date yet. Add it in Members → Edit → "Joining date".</div>}
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(250px,1fr))", gap:12 }}>
@@ -3736,7 +3766,7 @@ function NewcomersBoard({ data, refresh }) {
             {list.map(m => { const s = stageOf(m); const d = Math.max(0, s.day); return (
               <div key={m.id} style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:10, padding:12, marginBottom:8 }}>
                 <p style={{ color:C.text, fontSize:13, fontWeight:600 }}>{m.name}</p>
-                <p style={{ color:C.textMuted, fontSize:11 }}>{m.role} · {s.label}</p>
+                <p style={{ color:C.textMuted, fontSize:11 }}>{m.role} · {s.label}{pctOf(m) != null && s.key !== "team" ? ` · ${pctOf(m)}% trained` : ""}</p>
                 <div style={{ height:6, background:C.border, borderRadius:6, marginTop:8, overflow:"hidden" }}><div style={{ width:`${Math.min(100, d / 30 * 100)}%`, height:"100%", background:color }} /></div>
                 {s.key === "trial" || s.key === "soon" ? (
                   m.trial_passed == null ? (
@@ -3746,6 +3776,7 @@ function NewcomersBoard({ data, refresh }) {
                     </div>
                   ) : <p style={{ color: m.trial_passed ? C.success : C.danger, fontSize:12, fontWeight:600, marginTop:8 }}>{m.trial_passed ? "✓ Trial passed" : "Trial ended"}</p>
                 ) : <p style={{ color:C.textMuted, fontSize:12, marginTop:8 }}>{s.key === "training" ? `${30 - s.day} days to join` : "Full member"}</p>}
+                {s.key !== "team" && <button onClick={() => setOpenM(m)} style={{ background:"transparent", border:`1px solid ${C.border}`, color:C.primary, padding:"4px 10px", borderRadius:6, fontSize:12, cursor:"pointer", marginTop:8, fontWeight:600 }}>🎓 Training steps</button>}
               </div>) })}
             {list.length === 0 && <p style={{ color:C.textMuted, fontSize:12, padding:8 }}>Nobody here.</p>}
           </div>
