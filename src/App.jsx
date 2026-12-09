@@ -318,7 +318,7 @@ function TikTokSheet({ teamId, canEdit, filterByUserId, userName, viewerId, canR
 
   const addAccount = async () => {
     if (!form.account_name.trim()) { alert("Account name zaroori hai!"); return }
-    await supabase.from('tiktok_accounts').insert({ id:"acc"+Date.now(), team_id:teamId, ...form, status:'not_yet', status_date:null })
+    await supabase.from('tiktok_accounts').insert({ id:"acc"+Date.now(), team_id:teamId, ...form, assigned_to: form.assigned_to || filterByUserId || "", status:'not_yet', status_date:null })
     setForm({ account_name:"", niche:"", tiktok_link:"", video_source:"", competitor_link:"", category:"", assigned_to:"" })
     setAdding(false)
     load()
@@ -3043,7 +3043,7 @@ function MemberDashboard({ user, onLogout }) {
       teams:teamsOrdered,
       // keep backward compat
       team: teamsOrdered[0] || null, teamMembers: teamsOrdered[0]?.members || [],
-      accAccess: ((allMembersRes.data||[]).find(m => m.id === user.id) || {}).acc_access || "none",
+      accAccess: (() => { const me = (allMembersRes.data||[]).find(m => m.id === user.id) || {}; const a = me.acc_access || "none"; const d = daysWithUs(me); return a === "none" && d != null && d <= 30 ? "own" : a })(),   // newcomers add their own accounts
       cgps:cgpsOrdered, cgpMembersMap 
     })
     setLoading(false)
@@ -3512,7 +3512,7 @@ const stageOf = (m) => {
   const d = daysWithUs(m)
   if (d == null) return null
   if (d < 1) return { key:"soon", label:`Joins ${m.joined_at}`, day:d }
-  if (d <= 14) return { key:"trial", label:`Trial · day ${d}/14`, day:d }
+  if (d <= 15) return { key:"trial", label:`Trial · day ${d}/15`, day:d }
   if (d <= 30) return { key:"training", label:`Training · day ${d}/30`, day:d }
   return { key:"team", label:`Day ${d} with us`, day:d }
 }
@@ -3757,8 +3757,8 @@ function NewcomersBoard({ data, refresh, user }) {
   if (view === "docs") return <div><h2 style={{ color:C.text, fontSize:20, fontWeight:700, marginBottom:12 }}>🌱 Newcomers</h2>{head}<DocsPage user={user || {}} section="training" /></div>
   const withDate = data.members.filter(m => m.joined_at)
   const lanes = [
-    ["Trial · day 1–14", C.warning, withDate.filter(m => { const s = stageOf(m); return s && (s.key === "trial" || s.key === "soon") })],
-    ["Training · day 15–30", C.primary, withDate.filter(m => stageOf(m)?.key === "training")],
+    ["Trial · day 1–15", C.warning, withDate.filter(m => { const s = stageOf(m); return s && (s.key === "trial" || s.key === "soon") })],
+    ["Training · day 16–30", C.primary, withDate.filter(m => stageOf(m)?.key === "training")],
     ["Joined team · last 15 days", C.success, withDate.filter(m => { const d = daysWithUs(m); return d > 30 && d <= 45 })],
   ]
   const decide = async (m, passed) => {

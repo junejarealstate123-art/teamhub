@@ -185,7 +185,8 @@ function DocForm({ d, members, onClose }) {
 
 // ============ TRAINING ROADMAP ============
 export const KIND = { watch: ['Watch', '▶', '#e5484d'], read: ['Read', '📖', '#3b82f6'], practice: ['Practice', '🛠', '#f97316'], meet: ['Meet', '👥', '#0ab4a8'], review: ['Review', '✔', '#7b68ee'] }
-export const WEEKS = [[1, 7, 'Week 1', 'Basics'], [8, 14, 'Week 2', 'Trial'], [15, 21, 'Week 3', 'Training'], [22, 30, 'Week 4', 'Ready to join']]
+export const WEEKS = [[1, 5, 'Days 1–5', 'Basics & course'], [6, 10, 'Days 6–10', 'Accounts & uploads'], [11, 15, 'Days 11–15', 'Editing & decision'], [16, 30, 'Days 16–30', 'Run your accounts']]
+export const DECISION_DAY = 15
 const sortSteps = (s) => [...s].sort((a, b) => a.day_number - b.day_number || (a.sort_order || 0) - (b.sort_order || 0))
 
 function useSteps(memberId) {
@@ -209,6 +210,7 @@ export function TrainingPath({ user, member, onBack }) {
   const m = member || { ...user, ...(row || {}) }
   const day = Math.max(1, dayOf(m) || 1)
   const { steps, done, err, reload } = useSteps(m.id)
+  const len = Math.max(DECISION_DAY, ...steps.map((s) => s.day_number))
   const cw = WEEKS.findIndex(([a, b]) => day >= a && day <= b)
   const [wk, setWk] = useState(cw < 0 ? 3 : cw)
   useEffect(() => { setWk(cw < 0 ? 3 : cw) }, [cw])
@@ -231,8 +233,8 @@ export function TrainingPath({ user, member, onBack }) {
       <div style={{ ...card(C), overflow: 'hidden' }}>
         <div style={{ background: `linear-gradient(135deg, ${C.primary}, ${C.purple})`, color: '#fff', padding: '18px 20px', display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div><div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', opacity: .85 }}>{self ? 'MY TRAINING' : `TRAINING · ${m.name || ''}`}</div>
-            <div style={{ fontSize: 20, fontWeight: 700, margin: '4px 0' }}>Day {day} of 30</div>
-            <div style={{ fontSize: 13, opacity: .9 }}>{day <= 14 ? 'Trial — decision on day 14' : 'Training — you join your team on day 31'} · {due ? `${due} step${due > 1 ? 's' : ''} to clear` : 'up to date'}</div></div>
+            <div style={{ fontSize: 20, fontWeight: 700, margin: '4px 0' }}>{day <= len ? `Day ${day} of ${len}` : `Roadmap finished · day ${day}`}</div>
+            <div style={{ fontSize: 13, opacity: .9 }}>{day <= DECISION_DAY ? `Trial — decision on day ${DECISION_DAY}` : 'Training — you join your team on day 31'} · {due ? `${due} step${due > 1 ? 's' : ''} to clear` : 'up to date'}</div></div>
           <div style={{ textAlign: 'right' }}><div style={{ fontSize: 26, fontWeight: 800 }}>{pct}%</div><div style={{ fontSize: 12, opacity: .85 }}>{doneN}/{steps.length} steps</div></div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', borderBottom: `1px solid ${C.border}` }}>
@@ -252,14 +254,16 @@ export function TrainingPath({ user, member, onBack }) {
                     {!locked && <button style={btn(C, d ? undefined : 'pr')} onClick={() => toggle(s)}>{d ? 'Undo' : self ? 'Mark done' : 'Verify done'}</button>}
                     {locked && <span style={{ color: C.textLight, fontSize: 11, whiteSpace: 'nowrap' }}>unlocks day {s.day_number}</span>}
                   </div>
-                  {s.content && <p style={{ color: C.textMuted, fontSize: 13, margin: '6px 0 0', lineHeight: 1.5 }}>{s.content}</p>}
-                  {!!(s.links || []).length && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>{s.links.map((l, i) => <a key={i} href={l.url} target="_blank" rel="noreferrer" style={{ ...btn(C), fontSize: 12, padding: '5px 10px', color: /youtube/.test(l.url) ? '#e5484d' : C.primary }}>▶ {l.label}</a>)}</div>}
+                  {locked && <p style={{ color: C.textLight, fontSize: 12, margin: '6px 0 0' }}>🔒 Opens on day {s.day_number}.</p>}
+                  {!locked && s.content && <p style={{ color: C.textMuted, fontSize: 13, margin: '6px 0 0', lineHeight: 1.5 }}>{s.content}</p>}
+                  {!locked && !!(s.links || []).length && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>{s.links.map((l, i) => <a key={i} href={l.url} target="_blank" rel="noreferrer" style={{ ...btn(C), fontSize: 12, padding: '5px 10px', color: /youtube/.test(l.url) ? '#e5484d' : C.primary }}>▶ {l.label}</a>)}</div>}
                   {d && <p style={{ color: C.textLight, fontSize: 11, margin: '6px 0 0' }}>Done {new Date(d.done_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}{d.verified_by ? ` · verified by ${d.verified_by}` : ''}</p>}
                 </div>
               </div>) })}
           {!list.length && <p style={{ color: C.textMuted, fontSize: 13, padding: '12px 0' }}>No steps this week.</p>}
         </div>
       </div>
+      {self && <p style={{ color: C.textMuted, fontSize: 12, margin: '12px 2px 0' }}>📊 Add your accounts on your team page in the menu (My Teams → your team → Add account).</p>}
       {self && <DocsPage user={user} section="training" compact />}
     </div>
   )
